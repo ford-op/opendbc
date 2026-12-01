@@ -4,7 +4,7 @@ BluePilot (full BluePilot only): Ford car state extras, from BluePilot 7.
 - Cruise button events for the steering-wheel combo buttons (Set/+, Set/-, Cancel/Resume) and main
   cruise, so cruise-button management and speed limit assist can track the set speed.
 - The posted speed limit from the camera's traffic sign recognition (CarStateSP.speedLimit).
-- Hybrid/EV drive and battery values and the brake light state, as `car_state_bp` (the fields of
+- Hybrid/EV drive and battery values, the brake light state and the GPS fix, as `car_state_bp` (the fields of
   cereal's CarStateBP); the host publishes them as carStateBP.
 - CAN FD: the set speed's unit and the gear from the shifter, as BP7 reads them; every Ford: BP7's dash speed
   (vEgoCluster) floor and hysteresis.
@@ -18,6 +18,7 @@ from opendbc.can import CANDefine
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford.values import CAR, DBC, FordFlags
+from opendbc.sunnypilot.car.ford.bluepilot.gps_ext import NAV_MESSAGES as GPS_NAV_MESSAGES, car_state_bp_gps
 
 ButtonType = structs.CarState.ButtonEvent.Type
 TransmissionType = structs.CarParams.TransmissionType
@@ -86,6 +87,8 @@ def can_messages(CP) -> tuple[list, list]:
     pt += [("Gear_Shift_by_Wire_FD1", 10), ("PowertrainData_10", 10)]
   if CP.flags & FordFlags.CANFD:
     cam.append(("IPMA_Data2", 1))
+    # the APIM's GPS, the comma's fallback
+    pt += [(name, float('nan')) for name in GPS_NAV_MESSAGES]
   return pt, cam
 
 
@@ -213,4 +216,4 @@ class CarStateExt:
                      voltActual=batt1["BattTrac_U_Actl"], ampsActual=amps, socMinPerc=batt3["BattTracSoc_Pc_MnPrtct"],
                      socMaxPerc=batt3["BattTracSoc_Pc_MxPrtct"], socActual=batt4["BattTracSoc2_Pc_Actl"])
 
-    return dict(hybridDrive=drive, hybridBattery=battery, brakeLightStatus=lights)
+    return dict(hybridDrive=drive, hybridBattery=battery, brakeLightStatus=lights, gps=car_state_bp_gps(cp))
