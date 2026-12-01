@@ -130,7 +130,7 @@ static void ford_rx_hook(const CANPacket_t *msg) {
   }
 
   // Update vehicle yaw rate
-  if (msg_matches(msg, FORD_Yaw_Data_FD1, FORD_MAIN_BUS) && !ford_bp_pinion_curvature) {  // BluePilot: pinion source replaces yaw
+  if (msg_matches(msg, FORD_Yaw_Data_FD1, FORD_MAIN_BUS) && !BP_HOST_STATE.pinion_curvature) {  // BluePilot: pinion source replaces yaw
     // FIXME: safety can receive yaw before new vehicle speed, it should recompute meas on either received
     // Signal: VehYaw_W_Actl
     // TODO: we should use the speed which results in the closest angle measurement to the desired angle
@@ -249,7 +249,7 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     uint32_t raw_path_offset = GET_BYTES_BE(msg, 5, 2) >> 6;
 
     bool violation = false;
-    if (ford_bp_lateral) {  // BluePilot: 4-signal lateral
+    if (BP_HOST_STATE.lateral) {  // BluePilot: 4-signal lateral
       violation = ford_bp_lmc_tx(false, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
     } else {
       // These signals are not yet tested with the current safety limits
@@ -276,7 +276,7 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     unsigned int raw_path_offset = GET_BYTES_BE(msg, 4, 2) & 0x3FFU;
 
     bool violation = false;
-    if (ford_bp_lateral) {  // BluePilot: 4-signal lateral
+    if (BP_HOST_STATE.lateral) {  // BluePilot: 4-signal lateral
       violation = ford_bp_lmc_tx(true, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
     } else {
       // These signals are not yet tested with the current safety limits

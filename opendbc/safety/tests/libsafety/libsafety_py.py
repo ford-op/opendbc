@@ -72,7 +72,9 @@ ffi = FFI()
 safety_dir = Path(libsafety_dir).parents[1]
 ffi.cdef(cdef_from_files(safety_dir / "can.h"), packed=True)
 # one cdef, so a function both declared in a header and defined in safety.c is only declared once
-ffi.cdef(cdef_from_files(safety_dir / "sunnypilot" / "mads_declarations.h", safety_dir / "declarations.h", safety_dir / "ignition.h",
+# BluePilot: SafetyState holds the library's FordBpSafetyState
+ffi.cdef(cdef_from_files(safety_dir / "sunnypilot" / "mads_declarations.h", safety_dir.parent / "bluepilot_lateral" / "safety" / "ford_state.h",
+                         safety_dir / "declarations.h", safety_dir / "ignition.h",
                          Path(libsafety_dir) / "safety.c"))
 
 # Functions not captured by cdef_from_file (macros, non-standard formatting, or generated)

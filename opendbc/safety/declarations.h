@@ -6,6 +6,7 @@
 
 #include "opendbc/safety/can.h"
 #include "opendbc/safety/sunnypilot/mads_declarations.h"
+#include "opendbc/bluepilot_lateral/safety/ford_state.h"  // BluePilot: FordBpSafetyState
 
 // from cereal.car.CarParams.SafetyModel
 #define SAFETY_SILENT 0U
@@ -362,6 +363,9 @@ typedef struct {
   bool controls_allowed_lateral;
   bool heartbeat_engaged_mads;                 // MADS enabled, passed in heartbeat USB command
   uint32_t heartbeat_engaged_mads_mismatches;  // count of mismatches between heartbeat_engaged_mads and controls_allowed_lateral
+
+  // BluePilot: the BluePilot lateral library's state, in both copies (bluepilot_lateral/safety/ford_state.h)
+  FordBpSafetyState bp;
 } SafetyState;
 
 typedef struct {
