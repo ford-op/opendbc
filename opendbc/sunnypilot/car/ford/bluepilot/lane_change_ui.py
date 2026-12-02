@@ -1,17 +1,28 @@
 """BluePilot (bp-full): openpilot's lane change on the cluster's BlueCruise lane-change display (CAN FD, 0x4D6).
 
 Decoded from a stock BlueCruise F-150: LaneChgStat_D_Dsply is 4 ready, 5/6 left/right pending, 7/8 left/right
-changing, then 0 for ~50 ms before ready. While openpilot steers the camera sends 0 (nothing shown).
+changing, then 0 for ~50 ms before ready. While openpilot steers the camera sends 0 (nothing shown). The panda
+blocks the camera's frame, so it is relayed: unchanged, or with openpilot's lane change while it steers.
 """
-MPH_TO_MS = 0.44704
-MIN_SPEED = 20 * MPH_TO_MS      # openpilot's LANE_CHANGE_SPEED_MIN
-MIN_SPEED_HYST = 1 * MPH_TO_MS
+from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.ford.values import CarControllerParams
+from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
+
+# setting: its default when the host doesn't publish it; used only with send_hands_free_cluster_msg
+LANE_CHANGE_PARAMS = {
+  "BPLaneChangeCluster": True,
+}
+
+# openpilot's desire_helper.LANE_CHANGE_SPEED_MIN. Its other gates (auto lane change off, blinker pause) aren't
+# published to car code, so ready means openpilot is steering fast enough, not that a lane change is allowed.
+LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 
 # cereal log.LaneChangeState / log.LaneChangeDirection
 PRE_LANE_CHANGE = 1
 CHANGING_STATES = (2, 3)        # laneChangeStarting, laneChangeFinishing
 LEFT, RIGHT = 1, 2
 
+# LaneChgStat_D_Dsply
 OFF = 0
 READY = 4
 PENDING = {LEFT: 5, RIGHT: 6}
@@ -27,33 +38,38 @@ def display_state(lc_state: int, lc_dir: int, available: bool) -> int:
   return READY if available else OFF
 
 
-def lane_change_min_speed(pause_enabled: bool, pause_min_speed: float, is_metric: bool) -> float:
-  """m/s below which openpilot won't change lanes; BlinkerPauseLaneChange raises it (mph, km/h if metric)."""
-  if not pause_enabled:
-    return MIN_SPEED
-  return max(MIN_SPEED, pause_min_speed * (1000 / 3600 if is_metric else MPH_TO_MS))
-
-
-class LaneChangeDisplay:
-  """Call update() only while openpilot steers, reset() otherwise."""
-
+class LaneChangeUi:
   def __init__(self):
-    self.reset()
-
-  def reset(self):
-    self.available = False
     self.last_state = OFF
     self.clear_frames = 0
+    self.values_last = None
 
-  def update(self, lc_state: int, lc_dir: int, v_ego: float, min_speed: float = MIN_SPEED) -> int:
-    min_speed = max(min_speed, MIN_SPEED)
-    self.available = v_ego >= (min_speed - MIN_SPEED_HYST if self.available else min_speed)
-    state = display_state(lc_state, lc_dir, self.available)
-
-    if self.last_state in CHANGING.values() and state not in CHANGING.values() and state not in PENDING.values():
+  def display(self, lc_state: int, lc_dir: int, v_ego: float) -> int:
+    state = display_state(lc_state, lc_dir, v_ego >= LANE_CHANGE_SPEED_MIN)
+    if self.last_state in CHANGING.values() and state in (READY, OFF):
       self.clear_frames = CLEAR_FRAMES
     self.last_state = state
     if self.clear_frames > 0:
       self.clear_frames -= 1
-      state = OFF
+      return OFF
     return state
+
+  def update(self, hands_free: bool, CC, CC_SP, CS, packer, CAN, frame: int) -> list:
+    stock = CS.bp.lane_change_disp_stock
+    if stock is None:  # a CAN Ford, or no camera frame yet
+      return []
+
+    values = stock
+    if hands_free and CC.latActive and published_bool(CC_SP, "BPLaneChangeCluster", LANE_CHANGE_PARAMS):
+      li = CC_SP.lateralInputs
+      state = self.display(li.laneChangeState, li.laneChangeDirection, CS.out.vEgo)
+      values = {**stock, "LaneChgStat_D_Dsply": state, "LaneChgStat2_D_Dsply": state}
+    else:
+      self.last_state = OFF
+      self.clear_frames = 0
+
+    # 1 Hz and on change, as the camera sends it
+    if (frame % CarControllerParams.LKAS_UI_STEP) == 0 or values != self.values_last:
+      self.values_last = values
+      return [packer.make_can_msg("LaneChange_Disp", CAN.main, values)]
+    return []

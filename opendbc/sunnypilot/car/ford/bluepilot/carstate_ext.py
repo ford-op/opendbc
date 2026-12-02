@@ -103,8 +103,7 @@ class CarStateExt:
     self.cruise_enabled_prev = False
     self.main_cruise_pressed_recently = False
     self.car_state_bp: dict = {}
-    self.lane_change_disp_stock_values: dict = {}
-    self.lane_change_disp_seen = False
+    self.lane_change_disp_stock: dict | None = None  # the camera's last 0x4D6 frame, once one has arrived
     if _canfd_automatic(CP):
       self.canfd_shifter_values = CANDefine(DBC[CP.carFingerprint][Bus.pt]).dv["Gear_Shift_by_Wire_FD1"]["TrnRng_D_RqGsm"]
 
@@ -112,9 +111,8 @@ class CarStateExt:
     ret_sp.speedLimit = self.traffic_sign_speed_limit(cp_cam)
     self.update_buttons(ret, cp)
     self.car_state_bp = self.hybrid_and_brake_lights(cp, cp_cam)
-    if self.CP.flags & FordFlags.CANFD:
-      self.lane_change_disp_stock_values = cp_cam.vl["LaneChange_Disp"]
-      self.lane_change_disp_seen = cp_cam.ts_nanos["LaneChange_Disp"]["LaneChgStat_D_Dsply"] > 0
+    if self.CP.flags & FordFlags.CANFD and cp_cam.ts_nanos["LaneChange_Disp"]["LaneChgStat_D_Dsply"] > 0:
+      self.lane_change_disp_stock = dict(cp_cam.vl["LaneChange_Disp"])
 
   def update_buttons(self, ret: structs.CarState, cp) -> None:
     button_events = []

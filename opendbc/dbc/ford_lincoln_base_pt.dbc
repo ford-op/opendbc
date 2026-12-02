@@ -3401,9 +3401,9 @@ BO_ 1238 LaneChange_Disp: 8 IPMA_ADAS
  SG_ LaneChgPassthru_3 : 31|4@0+ (1,0) [0|15] "" XXX
  SG_ LaneChgStat_D_Dsply : 27|4@0+ (1,0) [0|15] "SED" GWM
  SG_ LaneChgPassthru_4 : 39|24@0+ (1,0) [0|16777215] "" XXX
- SG_ LaneChgPassthru_7 : 63|3@0+ (1,0) [0|7] "" XXX
+ SG_ LaneChgPassthru_5 : 63|3@0+ (1,0) [0|7] "" XXX
  SG_ LaneChgStat2_D_Dsply : 60|4@0+ (1,0) [0|15] "SED" GWM
- SG_ LaneChgPassthru_8 : 56|1@0+ (1,0) [0|1] "" XXX
+ SG_ LaneChgPassthru_6 : 56|1@0+ (1,0) [0|1] "" XXX
 
 BO_ 973 Traffic_RecognitnData: 8 IPMA_ADAS
  SG_ TsrVl2PrmntMsgTxt_D_Rq : 60|2@0+ (1,0) [0|3] "SED"  GWM
