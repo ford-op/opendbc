@@ -1,6 +1,7 @@
 """BluePilot (bp-full): cluster lane-change display (0x4D6), sunnypilot/car/ford/bluepilot/lane_change_ui.py."""
 import unittest
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import structs
@@ -124,12 +125,12 @@ class TestHudGating(unittest.TestCase):
     CP.flags = int(FordFlags.CANFD) if canfd else 0
     hud = HudExt(CP)
     seen = []
-    hud.lane_change_ui = NS(update=lambda hf, *args: seen.append(hf) or [])
     CC = NS(latActive=True, hudControl=hud_stub())
     CC_SP = NS(params=[_param("send_hands_free_cluster_msg", "1" if hands_free else "0")])
     CS = NS(out=NS(cruiseState=NS(standstill=False)), acc_tja_status_stock_values=hud_stock("ACCDATA_3"),
             lkas_status_stock_values=hud_stock("IPMA_Data"))
-    hud.update(CC, CC_SP, CS, True, False, False, CANPacker(DBC), CAN, 0)
+    with patch.object(hud.lane_change_ui, "update", side_effect=lambda hf, *args: seen.append(hf) or []):
+      hud.update(CC, CC_SP, CS, True, False, False, CANPacker(DBC), CAN, 0)
     return seen[0]
 
   def test_hands_free_passed_on_canfd_only(self):
