@@ -136,3 +136,23 @@ def create_lkas_ui_msg(packer, CAN: CanBus, steer_alert: bool, hud_control, stoc
     "LaHandsOff_D_Dsply": 1 if steer_alert else 0,  # 0=HandsOn, 1=Level1 (w/o chime)
   })
   return packer.make_can_msg("IPMA_Data", CAN.main, values)
+
+
+LANE_CHANGE_DISP_SIGNALS = (
+  "LaneChgPassthru_0", "LaneChgPassthru_1", "InLaneShiftRight_B_Dsply", "InLaneShiftLeft_B_Dsply",
+  "LaneChgPassthru_2", "LaneChgPassthru_3", "LaneChgStat_D_Dsply", "LaneChgPassthru_4",
+  "LaneChgPassthru_7", "LaneChgStat2_D_Dsply", "LaneChgPassthru_8",
+)
+
+
+def lane_change_disp_values(stock_values: dict, state: int | None = None) -> dict:
+  """The camera's 0x4D6 frame, with the lane-change state (and its copy) set when given."""
+  values = {s: stock_values[s] for s in LANE_CHANGE_DISP_SIGNALS}
+  if state is not None:
+    values["LaneChgStat_D_Dsply"] = state
+    values["LaneChgStat2_D_Dsply"] = state
+  return values
+
+
+def create_lane_change_ui_msg(packer, CAN: CanBus, values: dict):
+  return packer.make_can_msg("LaneChange_Disp", CAN.main, values)

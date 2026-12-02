@@ -45,7 +45,7 @@ class TestHudExt(unittest.TestCase):
     hc = hud_control or hud()
     CC = NS(latActive=lat, hudControl=hc)
     CC_SP = NS(params=[NS(key="send_hands_free_cluster_msg", value=b"1" if hands_free else b"0")] if published else [])
-    CS = NS(out=NS(cruiseState=NS(available=main, standstill=standstill)),
+    CS = NS(out=NS(cruiseState=NS(available=main, standstill=standstill)), bp=NS(lane_change_disp_seen=False),
             acc_tja_status_stock_values=acc_stock or stock("ACCDATA_3"), lkas_status_stock_values=stock("IPMA_Data"))
     steer_alert = hc.visualAlert in (VisualAlert.steerRequired, VisualAlert.ldw)
     msgs = self.hud.update(CC, CC_SP, CS, main, steer_alert, hc.visualAlert == VisualAlert.fcw, self.packer, CAN, frame)
