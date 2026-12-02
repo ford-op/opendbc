@@ -18,7 +18,6 @@ MSG_Lane_Assist_Data1 = 0x3CA      # TX by OP, Lane Keep Assist
 MSG_LateralMotionControl = 0x3D3   # TX by OP, Lateral Control message
 MSG_LateralMotionControl2 = 0x3D6  # TX by OP, alternate Lateral Control message
 MSG_IPMA_Data = 0x3D8              # TX by OP, IPMA and LKAS user interface
-MSG_LaneChange_Disp = 0x4D6        # BluePilot: TX by OP, CAN FD cluster lane-change display
 class Buttons:
   CANCEL = 0
   RESUME = 1
@@ -428,13 +427,13 @@ class TestFordCANFDStockSafety(TestFordSafetyBase):
 
   TX_MSGS = [
     [MSG_Steering_Data_FD1, 0], [MSG_Steering_Data_FD1, 2], [MSG_ACCDATA_3, 0], [MSG_Lane_Assist_Data1, 0],
-    [MSG_LateralMotionControl2, 0], [MSG_IPMA_Data, 0], [MSG_LaneChange_Disp, 0],
+    [MSG_LateralMotionControl2, 0], [MSG_IPMA_Data, 0],
   ]
   RELAY_MALFUNCTION_ADDRS = {0: (MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl2,
-                                 MSG_IPMA_Data, MSG_LaneChange_Disp)}
+                                 MSG_IPMA_Data)}
 
   FWD_BLACKLISTED_ADDRS = {2: [MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl2,
-                               MSG_IPMA_Data, MSG_LaneChange_Disp]}
+                               MSG_IPMA_Data]}
 class TestFordLongitudinalSafetyBase(TestFordSafetyBase):
   MAX_ACCEL = 2.0  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
@@ -514,12 +513,12 @@ class TestFordCANFDLongitudinalSafety(TestFordLongitudinalSafetyBase):
 
   TX_MSGS = [
     [MSG_Steering_Data_FD1, 0], [MSG_Steering_Data_FD1, 2], [MSG_ACCDATA, 0], [MSG_ACCDATA_3, 0], [MSG_Lane_Assist_Data1, 0],
-    [MSG_LateralMotionControl2, 0], [MSG_IPMA_Data, 0], [MSG_LaneChange_Disp, 0],
+    [MSG_LateralMotionControl2, 0], [MSG_IPMA_Data, 0],
   ]
   RELAY_MALFUNCTION_ADDRS = {0: (MSG_ACCDATA, MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl2,
-                                 MSG_IPMA_Data, MSG_LaneChange_Disp)}
+                                 MSG_IPMA_Data)}
 
   FWD_BLACKLISTED_ADDRS = {2: [MSG_ACCDATA, MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl2,
-                               MSG_IPMA_Data, MSG_LaneChange_Disp]}
+                               MSG_IPMA_Data]}
 if __name__ == "__main__":
   unittest.main()

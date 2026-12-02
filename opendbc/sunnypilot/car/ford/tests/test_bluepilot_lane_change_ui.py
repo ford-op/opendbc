@@ -6,10 +6,12 @@ from unittest.mock import patch
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import structs
 from opendbc.car.ford.values import CarControllerParams, FordFlags
+from opendbc.car.structs import CarParams
 from opendbc.sunnypilot.car.ford.bluepilot.hud_ext import HudExt
 from opendbc.sunnypilot.car.ford.tests.test_bluepilot_hud import hud as hud_stub, stock as hud_stock
-from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import (CLEAR_FRAMES, LANE_CHANGE_SPEED_MIN, LEFT, OFF, READY, RIGHT,
-                                                                  LaneChangeUi, display_state)
+from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import (CLEAR_FRAMES, FORD_SAFETY_BP_LANE_CHANGE_UI, LANE_CHANGE_SPEED_MIN,
+                                                                  LEFT, OFF, READY, RIGHT, LaneChangeUi, apply_lane_change_safety_param,
+                                                                  display_state)
 
 DBC = "ford_lincoln_base_pt"
 ADDR = 0x4D6
@@ -37,10 +39,10 @@ def _param(key, value):
   return NS(key=key, value=value.encode())
 
 
-def step(ui, packer, stock, frame=0, hands_free=True, lat=True, state=LC_OFF, direction=NONE, v_ego=HIGHWAY, params=None):
+def step(ui, packer, stock, frame=0, hands_free=True, lat=True, state=LC_OFF, direction=NONE, v_ego=HIGHWAY, params=None, valid=True):
   if params is None:
     params = [_param("BPLaneChangeCluster", "1")]
-  CC_SP = NS(params=params, lateralInputs=NS(laneChangeState=state, laneChangeDirection=direction))
+  CC_SP = NS(params=params, lateralInputs=NS(valid=valid, laneChangeState=state, laneChangeDirection=direction))
   CS = NS(out=NS(vEgo=v_ego), bp=NS(lane_change_disp_stock=stock))
   return ui.update(hands_free, NS(latActive=lat), CC_SP, CS, packer, CAN, frame)
 
@@ -102,8 +104,15 @@ class TestSending(unittest.TestCase):
     msgs = self.send(params=[_param("BPLaneChangeCluster", "0")], state=LC_PRE, direction=LEFT)
     self.assertEqual(msgs[0][1].hex(), MACHE_FRAMES[0])
 
-  def test_on_by_default(self):
-    self.assertEqual(self.send(params=[], state=LC_PRE, direction=LEFT)[0][1][3], 5)
+  def test_missing_setting_is_off(self):
+    self.assertEqual(self.send(params=[], state=LC_PRE, direction=LEFT)[0][1].hex(), MACHE_FRAMES[0])
+
+  def test_invalid_inputs_hold_the_last_state(self):
+    ui = LaneChangeUi()
+    self.assertEqual(self.send(ui, frame=0, state=LC_PRE, direction=LEFT)[0][1][3], 5)
+    self.assertEqual(self.send(ui, frame=1, valid=False), [])  # no change: nothing to send
+    self.assertEqual(self.send(ui, frame=CarControllerParams.LKAS_UI_STEP, valid=False)[0][1][3], 5)
+    self.assertEqual(self.send(ui, frame=3, state=LC_OFF, direction=NONE)[0][1][3], 4)
 
   def test_hands_free_off_relays_camera_frame(self):
     self.assertEqual(self.send(hands_free=False, state=LC_PRE, direction=LEFT)[0][1].hex(), MACHE_FRAMES[0])
@@ -119,10 +128,33 @@ class TestSending(unittest.TestCase):
     self.assertEqual(self.send(ui, frame=CarControllerParams.LKAS_UI_STEP, state=LC_PRE, direction=LEFT)[0][1][3], 5)
 
 
+class TestStartupBit(unittest.TestCase):
+  def bit(self, params_dict, canfd=True, brand="ford"):
+    CP = CarParams(brand=brand, flags=int(FordFlags.CANFD) if canfd else 0, safetyConfigs=[CarParams.SafetyConfig()])
+    apply_lane_change_safety_param(CP, params_dict)
+    return CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_LANE_CHANGE_UI
+
+  def test_both_settings_on(self):
+    for on in (True, b"1", "1"):
+      self.assertTrue(self.bit({"send_hands_free_cluster_msg": on, "BPLaneChangeCluster": on}))
+
+  def test_off_unless_both_on(self):
+    self.assertFalse(self.bit({}))
+    self.assertFalse(self.bit({"send_hands_free_cluster_msg": True}))
+    self.assertFalse(self.bit({"BPLaneChangeCluster": True}))
+    self.assertFalse(self.bit({"send_hands_free_cluster_msg": True, "BPLaneChangeCluster": False}))
+
+  def test_canfd_fords_only(self):
+    on = {"send_hands_free_cluster_msg": True, "BPLaneChangeCluster": True}
+    self.assertFalse(self.bit(on, canfd=False))
+    self.assertFalse(self.bit(on, brand="toyota"))
+
+
 class TestHudGating(unittest.TestCase):
-  def hands_free_seen(self, canfd, hands_free):
+  def hands_free_seen(self, canfd, hands_free, bit=True):
     CP = structs.CarParams()
     CP.flags = int(FordFlags.CANFD) if canfd else 0
+    CP.safetyConfigs = [structs.CarParams.SafetyConfig(safetyParam=FORD_SAFETY_BP_LANE_CHANGE_UI if bit else 0)]
     hud = HudExt(CP)
     seen = []
     CC = NS(latActive=True, hudControl=hud_stub())
@@ -131,12 +163,15 @@ class TestHudGating(unittest.TestCase):
             lkas_status_stock_values=hud_stock("IPMA_Data"))
     with patch.object(hud.lane_change_ui, "update", side_effect=lambda hf, *args: seen.append(hf) or []):
       hud.update(CC, CC_SP, CS, True, False, False, CANPacker(DBC), CAN, 0)
-    return seen[0]
+    return seen[0] if seen else None
 
   def test_hands_free_passed_on_canfd_only(self):
     self.assertTrue(self.hands_free_seen(canfd=True, hands_free=True))
     self.assertFalse(self.hands_free_seen(canfd=True, hands_free=False))
     self.assertFalse(self.hands_free_seen(canfd=False, hands_free=True))
+
+  def test_nothing_sent_without_the_safety_bit(self):
+    self.assertEqual(self.hands_free_seen(canfd=True, hands_free=True, bit=False), None)
 
 
 if __name__ == "__main__":

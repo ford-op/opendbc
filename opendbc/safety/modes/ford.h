@@ -338,14 +338,28 @@ static safety_config ford_init(uint16_t param) {
     FORD_COMMON_TX_MSGS
     {FORD_ACCDATA, 0, 8, .check_relay = true},
     {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
-    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},  // BluePilot
+  };
+
+  // BluePilot: the same with the cluster lane-change display (BluePilot's safety-param bit)
+  static const CanMsg FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS[] = {
+    FORD_COMMON_TX_MSGS
+    {FORD_ACCDATA, 0, 8, .check_relay = true},
+    {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
+    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},
   };
 #endif
 
   static const CanMsg FORD_CANFD_STOCK_TX_MSGS[] = {
     FORD_COMMON_TX_MSGS
     {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
-    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},  // BluePilot
+  };
+
+  // BluePilot: the same with the cluster lane-change display (BluePilot's safety-param bit): the camera's 0x4D6 is
+  // blocked and openpilot sends it. Without the bit the camera's own 0x4D6 reaches the cluster.
+  static const CanMsg FORD_CANFD_STOCK_LANE_CHANGE_TX_MSGS[] = {
+    FORD_COMMON_TX_MSGS
+    {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
+    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},
   };
 
   static const CanMsg FORD_LONG_TX_MSGS[] = {
@@ -366,11 +380,15 @@ static safety_config ford_init(uint16_t param) {
 
   safety_config ret;
   if (ford_canfd) {
-    ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_TX_MSGS);
+    const uint16_t FORD_PARAM_BP_LANE_CHANGE_UI = 0x4000U;  // BluePilot
+    const bool bp_lane_change_ui = GET_FLAG(param, FORD_PARAM_BP_LANE_CHANGE_UI);
+    ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_LANE_CHANGE_TX_MSGS)
+                            : BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_TX_MSGS);
 #ifdef ALLOW_DEBUG
     const uint16_t FORD_PARAM_LONGITUDINAL = 1;
     if (GET_FLAG(param, FORD_PARAM_LONGITUDINAL)) {
-      ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_TX_MSGS);
+      ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS)
+                              : BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_TX_MSGS);
     }
 #endif
   } else {

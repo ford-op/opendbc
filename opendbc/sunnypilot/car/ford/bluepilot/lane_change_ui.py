@@ -5,13 +5,19 @@ changing, then 0 for ~50 ms before ready. While openpilot steers the camera send
 blocks the camera's frame, so it is relayed: unchanged, or with openpilot's lane change while it steers.
 """
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.ford.values import CarControllerParams
+from opendbc.car.ford.values import CarControllerParams, FordFlags
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
 
-# setting: its default when the host doesn't publish it; used only with send_hands_free_cluster_msg
+# Safety param bit (ford.h): the panda blocks the camera's 0x4D6 only with it, so with it off the camera's own
+# frames reach the cluster and BluePilot sends nothing. Set at car init, so the settings take effect after a restart.
+FORD_SAFETY_BP_LANE_CHANGE_UI = 0x4000
+
+# setting: its default when the host doesn't publish it (a missing setting is off); used only with send_hands_free_cluster_msg
 LANE_CHANGE_PARAMS = {
-  "BPLaneChangeCluster": True,
+  "BPLaneChangeCluster": False,
 }
+# the car-init settings behind the safety bit
+STARTUP_PARAMS = {"send_hands_free_cluster_msg": False, **LANE_CHANGE_PARAMS}
 
 # openpilot's desire_helper.LANE_CHANGE_SPEED_MIN. Its other gates (auto lane change off, blinker pause) aren't
 # published to car code, so ready means openpilot is steering fast enough, not that a lane change is allowed.
@@ -28,6 +34,14 @@ READY = 4
 PENDING = {LEFT: 5, RIGHT: 6}
 CHANGING = {LEFT: 7, RIGHT: 8}
 CLEAR_FRAMES = 5                # 100 Hz frames of 0 after a change, as stock
+
+
+def apply_lane_change_safety_param(CP, params_dict: dict) -> None:
+  """Called from setup_interfaces at car init: the safety bit, on a CAN FD Ford with both settings on."""
+  if CP.brand != "ford" or not CP.flags & FordFlags.CANFD:
+    return
+  if all(params_dict.get(key, default) in (True, 1, b"1", "1") for key, default in STARTUP_PARAMS.items()):
+    CP.safetyConfigs[-1].safetyParam |= FORD_SAFETY_BP_LANE_CHANGE_UI
 
 
 def display_state(lc_state: int, lc_dir: int, available: bool) -> int:
@@ -62,7 +76,8 @@ class LaneChangeUi:
     values = stock
     if hands_free and CC.latActive and published_bool(CC_SP, "BPLaneChangeCluster", LANE_CHANGE_PARAMS):
       li = CC_SP.lateralInputs
-      state = self.display(li.laneChangeState, li.laneChangeDirection, CS.out.vEgo)
+      # invalid inputs read as no lane change: hold what the cluster shows until they are valid again
+      state = self.display(li.laneChangeState, li.laneChangeDirection, CS.out.vEgo) if li.valid else self.last_state
       values = {**stock, "LaneChgStat_D_Dsply": state, "LaneChgStat2_D_Dsply": state}
     else:
       self.last_state = OFF

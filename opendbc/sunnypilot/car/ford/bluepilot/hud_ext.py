@@ -7,7 +7,7 @@ CarControlSP.params.
 """
 from opendbc.car.ford.values import CarControllerParams, FordFlags
 from opendbc.sunnypilot.car.ford.bluepilot import fordcan_ext
-from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import LANE_CHANGE_PARAMS, LaneChangeUi
+from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import FORD_SAFETY_BP_LANE_CHANGE_UI, LANE_CHANGE_PARAMS, LaneChangeUi
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
 
 # setting: BP7's default when the host doesn't publish it
@@ -28,6 +28,7 @@ class HudExt:
     self.send_bars_last = False
     self.send_bars_ts_last = 0
     self.lane_change_ui = LaneChangeUi()
+    self.lane_change_ui_on = any(sc.safetyParam & FORD_SAFETY_BP_LANE_CHANGE_UI for sc in CP.safetyConfigs)
 
   def update(self, CC, CC_SP, CS, main_on: bool, steer_alert: bool, fcw_alert: bool, packer, CAN, frame: int) -> list:
     hud_control = CC.hudControl
@@ -60,5 +61,7 @@ class HudExt:
     self.lead_distance_bars_last = hud_control.leadDistanceBars
     self.send_bars_last = send_bars
 
-    can_sends.extend(self.lane_change_ui.update(hands_free, CC, CC_SP, CS, packer, CAN, frame))
+    # the panda blocks the camera's 0x4D6 only with the safety bit; without it the camera's frames pass and we send none
+    if self.lane_change_ui_on:
+      can_sends.extend(self.lane_change_ui.update(hands_free, CC, CC_SP, CS, packer, CAN, frame))
     return can_sends
