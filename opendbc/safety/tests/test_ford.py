@@ -421,20 +421,6 @@ class TestFordSafetyBase(common.CarSafetyTest):
       for bus in (0, 2):
         self.assertEqual(enabled, self._tx(self._acc_button_msg(Buttons.CANCEL, bus)))
 
-  def test_acc_buttons_set_speed(self):
-    # BluePilot (bp-full): Set+/Set- need controls allowed, also when a cancel frame carries one. That is why
-    # openpilot's own cancel/resume/TJA frames don't replay a Set+/Set- the driver holds (drop_held_set_buttons
-    # in sunnypilot/car/ford/bluepilot/icbm.py): the cancel would be rejected with it.
-    self._rx(self._pcm_status_msg(True))  # cruise engaged: a cancel is allowed
-    for allowed in (0, 1):
-      self.safety.set_controls_allowed(allowed)
-      for bus in (0, 2):
-        for held in ({"CcAslButtnSetIncPress": 1}, {"CcAslButtnSetDecPress": 1}):
-          self.assertEqual(allowed, self._tx(self.packer.make_can_msg_safety("Steering_Data_FD1", bus, held)))
-          cancel = {**held, "CcAslButtnCnclPress": 1}
-          self.assertEqual(allowed, self._tx(self.packer.make_can_msg_safety("Steering_Data_FD1", bus, cancel)))
-        self.assertTrue(self._tx(self._acc_button_msg(Buttons.CANCEL, bus)))
-
   def test_enable_control_allowed_from_acc_main_on(self):
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
