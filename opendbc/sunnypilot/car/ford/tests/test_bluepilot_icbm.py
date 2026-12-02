@@ -7,7 +7,8 @@ from opendbc.can import CANPacker, CANParser
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR
-from opendbc.sunnypilot.car.ford.bluepilot.icbm import IcbmExt
+from opendbc.car.ford import fordcan
+from opendbc.sunnypilot.car.ford.bluepilot.icbm import IcbmExt, drop_held_set_buttons
 
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
 DBC = "ford_lincoln_base_pt"
@@ -64,6 +65,87 @@ class TestIcbmExt(unittest.TestCase):
     msgs = self.sends(SendButtonState.increase, 6, stock)
     self.assertEqual(decode(msgs[0])["TurnLghtSwtch_D_Stat"], 1)
     self.assertEqual(stock, before)  # the car state's dict is not written to
+
+  def test_not_sent_when_not_allowed(self):
+    # engaged on both sides with no cancel/resume going out is the caller's condition
+    msgs = self.icbm.update(cc_sp(SendButtonState.increase), NS(buttons_stock_values=stock_buttons()), self.packer, CAN, 6, allowed=False)
+    self.assertEqual(msgs, [])
+
+  def test_only_the_requested_press_goes_out_while_the_driver_holds_the_other(self):
+    for m in self.sends(SendButtonState.increase, 6, stock_buttons(CcAslButtnSetDecPress=1)):
+      self.assertEqual((decode(m)["CcAslButtnSetIncPress"], decode(m)["CcAslButtnSetDecPress"]), (1, 0))
+
+
+class TestDropHeldSetButtons(unittest.TestCase):
+  def setUp(self):
+    self.packer = CANPacker(DBC)
+
+  def test_cancel_resume_tja_frames_lose_a_held_set_button_and_nothing_else(self):
+    for held in ({}, {"CcAslButtnSetIncPress": 1}, {"CcAslButtnSetDecPress": 1}, {"CcAslButtnSetIncPress": 1, "CcAslButtnSetDecPress": 1}):
+      for kwargs, pressed in (({"cancel": True}, "CcAslButtnCnclPress"), ({"resume": True}, "CcAsllButtnResPress"),
+                              ({"tja_toggle": True}, "TjaButtnOnOffPress")):
+        with self.subTest(held=held, pressed=pressed):
+          stock = stock_buttons(TurnLghtSwtch_D_Stat=1, **held)
+          clean = decode(fordcan.create_button_msg(self.packer, 0, {**stock, "CcAslButtnSetIncPress": 0, "CcAslButtnSetDecPress": 0}, **kwargs))
+          out = decode(drop_held_set_buttons([fordcan.create_button_msg(self.packer, 0, stock, **kwargs)])[0])
+          self.assertEqual(out, clean)
+          self.assertEqual((out[pressed], out["CcAslButtnSetIncPress"], out["CcAslButtnSetDecPress"], out["TurnLghtSwtch_D_Stat"]), (1, 0, 0, 1))
+
+  def test_other_messages_are_untouched(self):
+    other = [(0x186, b"\xff" * 8, 0), (0x3CA, b"\xff" * 8, 0)]
+    self.assertEqual(drop_held_set_buttons(other), other)
+
+
+class TestCarControllerButtons(unittest.TestCase):
+  """The real car controller, fed CAN: when ICBM's presses go out and what openpilot's own button frames carry."""
+
+  def setUp(self):
+    car = CAR.FORD_F_150_MK14
+    CP = CarInterface.get_params(car, gen_empty_fingerprint(), [], False, False, False)
+    CP_SP = CarInterface.get_params_sp(CP, car, gen_empty_fingerprint(), [], False, False, False)
+    self.CI = CarInterface(CP, CP_SP)
+    self.packer = CANPacker(DBC)
+    self.nanos = 0
+
+  def button_frames(self, pcm_engaged, button=SendButtonState.none, held=(), **cc):
+    """Steering_Data_FD1 as openpilot sends it over 12 controller frames, decoded."""
+    can = [self.packer.make_can_msg("EngBrakeData", 0, {"CcStat_D_Actl": 5 if pcm_engaged else 0}),
+           self.packer.make_can_msg("Steering_Data_FD1", 0, dict.fromkeys(held, 1))]
+    CC_SP = structs.CarControlSP()
+    CC_SP.intelligentCruiseButtonManagement.sendButton = button
+    CC = structs.CarControl(**cc).as_reader()
+    out = []
+    self.nanos += 10_000_000
+    self.CI.update([(self.nanos, can)])  # the parser shows a message from its second sample on
+    for _ in range(12):
+      self.nanos += 10_000_000
+      CS = self.CI.update([(self.nanos, can)])[0]
+      self.assertEqual(CS.cruiseState.enabled, pcm_engaged)
+      _, sends = self.CI.apply(CC, CC_SP, self.nanos)
+      out += [decode(m) for m in sends if m[0] == 0x083]
+    return out
+
+  def test_icbm_presses_only_while_engaged_on_both_sides_with_no_cancel_or_resume(self):
+    for enabled in (True, False):
+      for pcm_engaged in (True, False):
+        for cruise in ({}, {"cancel": True}, {"resume": True}):
+          with self.subTest(enabled=enabled, pcm_engaged=pcm_engaged, cruise=cruise):
+            frames = self.button_frames(pcm_engaged, SendButtonState.increase, enabled=enabled, cruiseControl=cruise)
+            pressed = any(f["CcAslButtnSetIncPress"] for f in frames)
+            self.assertEqual(pressed, enabled and pcm_engaged and not cruise)
+
+  def test_a_press_is_sent_on_both_buses(self):
+    frames = self.button_frames(True, SendButtonState.decrease, enabled=True)
+    self.assertEqual([(f["CcAslButtnSetIncPress"], f["CcAslButtnSetDecPress"]) for f in frames], [(0, 1)] * 2)
+
+  def test_cancel_and_resume_do_not_replay_a_set_button_the_driver_holds(self):
+    for held in ("CcAslButtnSetIncPress", "CcAslButtnSetDecPress"):
+      for cruise, sent in (({"cancel": True}, "CcAslButtnCnclPress"), ({"resume": True}, "CcAsllButtnResPress")):
+        with self.subTest(held=held, sent=sent):
+          frames = self.button_frames(True, held=(held,), enabled=False, cruiseControl=cruise)
+          self.assertTrue(frames)
+          for f in frames:
+            self.assertEqual((f[sent], f["CcAslButtnSetIncPress"], f["CcAslButtnSetDecPress"]), (1, 0, 0))
 
 
 class TestFordIcbmAvailable(unittest.TestCase):
