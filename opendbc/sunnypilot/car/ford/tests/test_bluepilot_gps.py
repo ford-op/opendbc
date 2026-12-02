@@ -106,7 +106,8 @@ class TestParseApimGps(unittest.TestCase):
              (0, "GPS_Latitude_Min_dec", 1.6382), (0, "GPS_Longitude_Min_dec", 1.6383),
              (0, "GPS_Latitude_Degrees", 165), (0, "GPS_Longitude_Degrees", 331),
              (1, "GPS_UTC_hours", 30), (1, "GPS_UTC_minutes", 62),
-             (1, "GPS_UTC_seconds", 63), (1, "GpsUtcMnth_No_Actl", 15))
+             (1, "GPS_UTC_seconds", 63), (1, "GpsUtcMnth_No_Actl", 16),
+             (2, "GPS_Hdop", 6.0), (2, "GPS_Hdop", 6.2))
     for index, name, value in cases:
       navs = [dict(m) for m in _signals()]
       navs[index][name] = value

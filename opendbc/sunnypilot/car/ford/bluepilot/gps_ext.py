@@ -18,6 +18,8 @@ MOVING_SPEED = 2.0                # m/s
 MIN_YEAR = 2025
 YEAR_FAULT = 2041                 # raw 31 "Fault" decodes to a valid-looking year
 FOOT_TO_METER = 0.3048
+ALTITUDE_UNKNOWN_FT = 20475.0   # raw 4094 Unknown / 4095 Fault decode to 20480 / 20490 ft
+DOP_UNKNOWN = 5.9               # raw 30 Unknown / 31 Invalid decode to 6.0 / 6.2
 
 _HEMISPHERE_NORTH, _HEMISPHERE_SOUTH = 2, 1   # GpsHsphLattSth_D_Actl
 _HEMISPHERE_EAST, _HEMISPHERE_WEST = 1, 2     # GpsHsphLongEast_D_Actl
@@ -86,15 +88,19 @@ def parse_apim_gps(nav1, nav2, nav3) -> FordGpsFix | None:
     v_ned = (speed * math.cos(math.radians(bearing)), speed * math.sin(math.radians(bearing)), 0.0)
 
     hdop, vdop = float(nav3["GPS_Hdop"]), float(nav3["GPS_Vdop"])
+    if hdop >= DOP_UNKNOWN:
+      return None
     horizontal_accuracy = max(HORIZONTAL_ACCURACY_MIN, DOP_TO_METERS * hdop)
-    vertical_accuracy = max(VERTICAL_ACCURACY_3D_MIN, DOP_TO_METERS * vdop) if dimension == _DIMENSION_3D else VERTICAL_ACCURACY_2D
+    altitude_ft = float(nav3["GPS_MSL_altitude"])
+    has_altitude = dimension == _DIMENSION_3D and altitude_ft < ALTITUDE_UNKNOWN_FT and vdop < DOP_UNKNOWN
+    vertical_accuracy = max(VERTICAL_ACCURACY_3D_MIN, DOP_TO_METERS * vdop) if has_altitude else VERTICAL_ACCURACY_2D
     satellites = int(nav3["GPS_Sat_num_in_view"])
 
     return FordGpsFix(
       has_fix=True,
       latitude=latitude,
       longitude=longitude,
-      altitude=float(nav3["GPS_MSL_altitude"]) * FOOT_TO_METER if dimension == _DIMENSION_3D else 0.0,
+      altitude=altitude_ft * FOOT_TO_METER if has_altitude else 0.0,
       speed=speed,
       bearing_deg=bearing,
       v_ned=v_ned,
@@ -110,9 +116,9 @@ def parse_apim_gps(nav1, nav2, nav3) -> FordGpsFix | None:
 
 
 def nav_frame_nanos(cp) -> int:
-  """Receive time (ns) of the newest Nav_1 frame, or 0."""
+  """Receive time (ns) of the oldest of the three messages' newest frames, or 0, so one stalled message ages the fix."""
   try:
-    return int(max(cp.ts_nanos[NAV_MESSAGES[0]].values()))
+    return int(min(max(cp.ts_nanos[name].values()) for name in NAV_MESSAGES))
   except (AttributeError, KeyError, TypeError, ValueError):
     return 0
 
