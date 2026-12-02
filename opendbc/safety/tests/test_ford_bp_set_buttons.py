@@ -3,14 +3,20 @@
 # controls are allowed, like resume: on a Ford with ACC on but not engaged, Set engages ACC at the current
 # speed. Tested on the two stock-ACC configurations, where ICBM runs.
 import unittest
+from typing import TYPE_CHECKING
 
 import opendbc.safety.tests.test_ford as ford
 import opendbc.safety.tests.test_ford_bp_stock_long as bp_stock_long
 
 SET_BUTTONS = ("CcAslButtnSetIncPress", "CcAslButtnSetDecPress")
 
+if TYPE_CHECKING:
+  _Base = ford.TestFordSafetyBase
+else:
+  _Base = object
 
-class SetButtonsMixin:
+
+class SetButtonsMixin(_Base):
   def test_set_buttons_need_controls_allowed(self):
     for allowed in (False, True):
       self.safety.set_controls_allowed(allowed)

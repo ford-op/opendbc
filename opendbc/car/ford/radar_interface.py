@@ -130,7 +130,7 @@ class RadarInterface(RadarInterfaceBase):
       if not self._update_delphi_mrr(rcp, ret):
         return None
     elif self.radar == RADAR.STEER_ASSIST_DATA:  # BluePilot
-      self.steer_assist.update(self.rcp.vl["Steer_Assist_Data"], self.pts)
+      self.steer_assist.update(rcp.vl["Steer_Assist_Data"], self.pts)
 
     ret.points = list(self.pts.values())
     return ret
