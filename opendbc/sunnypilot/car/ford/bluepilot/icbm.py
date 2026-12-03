@@ -2,15 +2,14 @@
 
 While openpilot asks for a set-speed change (CC_SP.intelligentCruiseButtonManagement.sendButton),
 press Set+ or Set- on Steering_Data_FD1 on the camera and main buses, the way cancel/resume are sent.
-Upstream turns ICBM off with openpilot longitudinal. The panda passes these presses only while controls are
-allowed (ford.h), so openpilot's own button frames must not carry one: see drop_held_set_buttons.
+A press goes out only while press_allowed holds on the frame being sent. The panda passes these presses only
+while controls are allowed (ford.h), so openpilot's own button frames must not carry one: see drop_held_set_buttons.
 
 Called from CarController.update() in opendbc/car/ford/carcontroller.py.
 """
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
 from opendbc.car.ford import fordcan
-from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import BUTTONS
 
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
 
@@ -19,8 +18,15 @@ BUTTON_SIGNALS = {
   SendButtonState.increase: "CcAslButtnSetIncPress",
   SendButtonState.decrease: "CcAslButtnSetDecPress",
 }
-# the driver's own cruise buttons on the same message
-DRIVER_BUTTON_SIGNALS = {button.can_msg for button in BUTTONS}
+# Every cruise and gap press on Steering_Data_FD1. Wheels differ in which they use (a combined Cancel/Resume or
+# two buttons, On/Off with or without Cancel), so all of them count as the driver's.
+DRIVER_BUTTON_SIGNALS = (
+  "AccButtnGapDecPress", "AccButtnGapIncPress", "AccButtnGapTogglePress",
+  "CcAslButtnCnclPress", "CcAslButtnCnclResPress", "CcAslButtnIndxDecPress", "CcAslButtnIndxIncPress",
+  "CcAslButtnOffCnclPress", "CcAslButtnOnPress", "CcAslButtnResDecPress", "CcAslButtnResIncPress",
+  "CcAslButtnSetDecPress", "CcAslButtnSetIncPress", "CcAslButtnSetPress", "CcAsllButtnResPress",
+  "CcButtnOffPress", "CcButtnOnOffCnclPress", "CcButtnOnOffPress", "CcButtnOnPress",
+)
 ICBM_STEP = 6  # frames between presses (about 17 Hz): BP7's (frame - last press) * DT_CTRL > 0.05
 STEERING_DATA_FD1 = 0x083
 SET_BUTTONS_BYTE, SET_BUTTONS_MASK = 3, 0x18  # CcAslButtnSetIncPress (bit 27) and CcAslButtnSetDecPress (bit 28)
@@ -44,17 +50,27 @@ def drop_held_set_buttons(can_sends: list[CanData]) -> list[CanData]:
   return out
 
 
+def press_allowed(CC, CS) -> bool:
+  """The host's own rule for an ICBM press (sunnypilot's update_readiness), checked again on the frame being sent.
+
+  The request reaches the car controller a frame or more late, and CC is a cycle older than CS, so on its own the
+  request can be stale: across a disengage, with a pedal just pressed, or with a cruise button under the driver's
+  finger. The panda also rejects Set+/Set- while controls aren't allowed (ford.h)."""
+  cruise = CC.cruiseControl
+  if not (CC.enabled and CS.out.cruiseState.enabled) or cruise.cancel or cruise.resume or cruise.override:
+    return False
+  if CS.out.gasPressed or CS.out.brakePressed:
+    return False
+  return not any(CS.buttons_stock_values.get(signal) for signal in DRIVER_BUTTON_SIGNALS)
+
+
 class IcbmExt:
   def __init__(self):
     self.last_button_frame = 0
 
-  def update(self, CC_SP, CS, packer, CAN, frame: int, allowed: bool = True) -> list[CanData]:
-    # The request comes from the host a frame or more behind, so it can be stale. It is sent only while the
-    # host's own rule for it still holds now: allowed (cruise engaged on both sides, no cancel, resume or
-    # override going out) and no cruise button under the driver's finger.
+  def update(self, CC, CC_SP, CS, packer, CAN, frame: int) -> list[CanData]:
     button = CC_SP.intelligentCruiseButtonManagement.sendButton
-    driver_pressing = any(CS.buttons_stock_values.get(signal) for signal in DRIVER_BUTTON_SIGNALS)
-    if not allowed or driver_pressing or button == SendButtonState.none or frame - self.last_button_frame < ICBM_STEP:
+    if button == SendButtonState.none or frame - self.last_button_frame < ICBM_STEP or not press_allowed(CC, CS):
       return []
 
     # upstream's builder passes the stock values through: hand it the stock values with the button pressed

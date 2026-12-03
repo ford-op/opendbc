@@ -81,9 +81,7 @@ class CarController(CarControllerBase):
     elif CS.acc_tja_status_stock_values["Tja_D_Stat"] != 0 and (self.frame % CarControllerParams.ACC_UI_STEP) == 0:
       can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.camera, CS.buttons_stock_values, tja_toggle=True))
     can_sends = drop_held_set_buttons(can_sends)  # BluePilot (bp-full): cancel/resume/TJA frames don't replay a held Set+/Set-
-    icbm_allowed = CC.enabled and CS.out.cruiseState.enabled and not (CC.cruiseControl.cancel or CC.cruiseControl.resume or
-                                                                      CC.cruiseControl.override)  # BluePilot (bp-full)
-    can_sends.extend(self.bp_icbm.update(CC_SP, CS, self.packer, self.CAN, self.frame, icbm_allowed))  # BluePilot (bp-full): ICBM set-speed presses
+    can_sends.extend(self.bp_icbm.update(CC, CC_SP, CS, self.packer, self.CAN, self.frame))  # BluePilot (bp-full): ICBM set-speed presses
 
     ### lateral control ###
     # send steer msg at 20Hz
