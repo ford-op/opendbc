@@ -3,7 +3,7 @@ import inspect
 import unittest
 from types import SimpleNamespace as NS
 
-from opendbc.can import CANPacker, CANParser
+from opendbc.can import CANDefine, CANPacker, CANParser
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR
@@ -94,13 +94,14 @@ class TestIcbmExt(unittest.TestCase):
       self.icbm = IcbmExt()
       self.assertEqual(len(self.sends(SendButtonState.increase, 6, stock_buttons(**other))), 2)
 
-  def test_the_drivers_buttons_are_every_cruise_and_gap_press_on_the_message(self):
-    on_the_message = {s for s in stock_buttons() if s.endswith("Press") and s.startswith(("Cc", "AccButtn"))}
-    self.assertEqual(set(DRIVER_BUTTON_SIGNALS), on_the_message)
-    self.assertEqual(len(DRIVER_BUTTON_SIGNALS), 19)
-    # the ones wheels are known to use: Set+/Set-, a combined Cancel/Resume or two buttons, On/Off with or without Cancel
-    self.assertTrue({"CcAslButtnSetIncPress", "CcAslButtnSetDecPress", "CcAslButtnCnclResPress", "CcAslButtnCnclPress",
-                     "CcAsllButtnResPress", "CcButtnOnOffPress", "CcButtnOnOffCnclPress"} <= on_the_message)
+  def test_the_drivers_buttons_are_every_button_on_the_message_but_the_lane_ones(self):
+    # by what the DBC says a 1 means, not by the signal's name
+    pressed = {signal for signal, values in CANDefine(DBC).dv["Steering_Data_FD1"].items() if "PRESSED" in str(values.get(1)).upper()}
+    lane_buttons = {"TjaButtnOnOffPress", "LaSwtchPos_D_Stat"}  # lane centering and lane keeping: not cruise inputs
+    self.assertEqual(set(DRIVER_BUTTON_SIGNALS), pressed - lane_buttons)
+    self.assertTrue(lane_buttons <= pressed)
+    self.assertEqual(len(DRIVER_BUTTON_SIGNALS), len(set(DRIVER_BUTTON_SIGNALS)))
+    self.assertTrue(set(DRIVER_BUTTON_SIGNALS) <= set(stock_buttons()))  # each one is in the frame the car state copies
 
 
 class TestDropHeldSetButtons(unittest.TestCase):

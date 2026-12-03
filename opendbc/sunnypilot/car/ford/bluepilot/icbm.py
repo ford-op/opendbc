@@ -18,12 +18,13 @@ BUTTON_SIGNALS = {
   SendButtonState.increase: "CcAslButtnSetIncPress",
   SendButtonState.decrease: "CcAslButtnSetDecPress",
 }
-# Every cruise and gap press on Steering_Data_FD1. Wheels differ in which they use (a combined Cancel/Resume or
-# two buttons, On/Off with or without Cancel), so all of them count as the driver's.
+# Every cruise, speed limiter and gap button on Steering_Data_FD1. Wheels differ in which they use (a combined
+# Cancel/Resume or two buttons, On/Off with or without Cancel), so all of them count as the driver's.
 DRIVER_BUTTON_SIGNALS = (
   "AccButtnGapDecPress", "AccButtnGapIncPress", "AccButtnGapTogglePress",
+  "AslButtnOnOffCnclPress", "AslButtnOnOffPress",
   "CcAslButtnCnclPress", "CcAslButtnCnclResPress", "CcAslButtnIndxDecPress", "CcAslButtnIndxIncPress",
-  "CcAslButtnOffCnclPress", "CcAslButtnOnPress", "CcAslButtnResDecPress", "CcAslButtnResIncPress",
+  "CcAslButtnOffCnclPress", "CcAslButtnOnOffCncl", "CcAslButtnOnPress", "CcAslButtnResDecPress", "CcAslButtnResIncPress",
   "CcAslButtnSetDecPress", "CcAslButtnSetIncPress", "CcAslButtnSetPress", "CcAsllButtnResPress",
   "CcButtnOffPress", "CcButtnOnOffCnclPress", "CcButtnOnOffPress", "CcButtnOnPress",
 )
