@@ -4,6 +4,7 @@ import unittest
 
 from opendbc.can import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.radar_interface import DELPHI_MRR_RADAR_RANGE_COVERAGE, RadarInterface
@@ -70,7 +71,7 @@ class TestDelphiMrrRadarHold(unittest.TestCase):
                                                                          "CAN_SCAN_INDEX_2LSB_01": scan}))
     msgs.append(self.packer.make_can_msg("MRR_Header_SensorCoverage", self.bus, {"CAN_RANGE_COVERAGE": DELPHI_MRR_RADAR_RANGE_COVERAGE[scan]}))
     self.t += 30_000_000
-    return self.ri.update([(self.t, [(a, bytes(d), b) for a, d, b in msgs])])
+    return self.ri.update([(self.t, [CanData(a, bytes(d), b) for a, d, b in msgs])])
 
   def scan_normally(self, cycles):
     for _ in range(cycles):
