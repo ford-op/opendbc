@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 from opendbc.can import CANDefine, CANPacker, CANParser
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR
 from opendbc.car.ford import fordcan
@@ -120,7 +121,7 @@ class TestDropHeldSetButtons(unittest.TestCase):
           self.assertEqual((out[pressed], out["CcAslButtnSetIncPress"], out["CcAslButtnSetDecPress"], out["TurnLghtSwtch_D_Stat"]), (1, 0, 0, 1))
 
   def test_other_messages_are_untouched(self):
-    other = [(0x186, b"\xff" * 8, 0), (0x3CA, b"\xff" * 8, 0)]
+    other = [CanData(0x186, b"\xff" * 8, 0), CanData(0x3CA, b"\xff" * 8, 0)]
     self.assertEqual(drop_held_set_buttons(other), other)
 
 
