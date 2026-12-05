@@ -45,6 +45,16 @@ class TestFordFW(unittest.TestCase):
       assert addr == ECU_ADDRESSES[ecu], "ECU address mismatch"
       assert subaddr is None, "Unexpected ECU subaddress"
 
+  def test_the_steering_modules_part_numbers_are_asked_last(self):  # BluePilot
+    # F188, F10A and F124 from the steering module, after the as-built blocks: the key of the firmware tuning table
+    from opendbc.car.ford.values import ASBUILT_BLOCKS, ford_asbuilt_block_request
+    asked = [bytes(r.request[-1]) for r in FW_QUERY_CONFIG.requests]
+    last_asbuilt = max(asked.index(ford_asbuilt_block_request(block_id)) for block_id, _ in ASBUILT_BLOCKS)
+    late = FW_QUERY_CONFIG.requests[last_asbuilt + 1:]
+    self.assertEqual([bytes(r.request[-1]) for r in late], [b"\x22\xf1\x88", b"\x22\xf1\x0a", b"\x22\xf1\x24"])
+    for r in late:
+      self.assertEqual((r.whitelist_ecus, r.bus, r.logging), ([Ecu.eps], 0, True))
+
   @parameterized("car_model, fw_versions", FW_VERSIONS.items())
   def test_fw_versions(self, car_model, fw_versions):
     for (ecu, addr, subaddr), fws in fw_versions.items():
