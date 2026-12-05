@@ -313,8 +313,13 @@ class TestSettledSpeedLimit(unittest.TestCase):
     # a reliable frame is not hidden either
     self.assertEqual(self.camera.update([(30, self.RELIABLE), (30, self.OUTDATED)]), 30)
 
-  def test_more_frames_in_one_update_than_the_parser_keeps_times_for(self):
+  def _frame_times_kept(self) -> int:
     kept = self.cp_cam.message_states[self.cp_cam.dbc.name_to_msg["Traffic_RecognitnData"].address].timestamps.maxlen
+    assert kept is not None
+    return kept
+
+  def test_more_frames_in_one_update_than_the_parser_keeps_times_for(self):
+    kept = self._frame_times_kept()
     # the first frame is the one that marks a value: it is read although its time is gone
     self.assertEqual(self.camera.update([(45, self.RELIABLE)] + [(5, self.OUTDATED)] * kept, gap_s=0.05), 45)
     self.assertEqual(self._camera(10, self.NO_STATUS), [45])
@@ -322,7 +327,7 @@ class TestSettledSpeedLimit(unittest.TestCase):
     self.assertEqual(self.camera.update([(self.NO_LIMIT, self.OUTDATED)] + [(5, self.OUTDATED)] * kept, gap_s=0.05), 0)
 
   def test_a_frame_whose_time_the_parser_no_longer_has_does_not_count_toward_the_wait(self):
-    kept = self.cp_cam.message_states[self.cp_cam.dbc.name_to_msg["Traffic_RecognitnData"].address].timestamps.maxlen
+    kept = self._frame_times_kept()
     self._camera(45, self.RELIABLE)
     self._camera(5, self.CHANGED, 6)               # 5 s marked changed
     self.camera.t -= int(0.5e9)                    # the next frame comes 0.5 s later: 5.5 s, not yet 6
