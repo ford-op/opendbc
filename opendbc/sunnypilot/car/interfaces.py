@@ -11,7 +11,7 @@ from typing import NamedTuple
 from collections.abc import Callable
 
 from opendbc.car import structs
-from opendbc.bluepilot_lateral.hosts.sunnypilot.safety_param import init_ford_safety_param_sp  # BluePilot
+from opendbc.bluepilot_lateral.hosts.sunnypilot.safety_param import init_ford_lateral_sp  # BluePilot
 from opendbc.car.can_definitions import CanRecvCallable, CanSendCallable
 from opendbc.car.chrysler.values import ChryslerFlags
 from opendbc.car.ford.values import FordFlags
@@ -119,7 +119,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   _initialize_radar_tracks(CP, CP_SP, can_recv, can_send)
   _initialize_stop_and_go(CP, CP_SP, params_dict)
   _initialize_toyota(CP, CP_SP, params_dict)
-  init_ford_safety_param_sp(CP, CP_SP, params_dict)  # BluePilot
+  init_ford_lateral_sp(CP, CP_SP, params_dict)  # BluePilot
 
 
 def _initialize_custom_longitudinal_tuning(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,

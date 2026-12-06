@@ -6,6 +6,7 @@ from opendbc.car.ford import fordcan
 from opendbc.car.ford.values import CarControllerParams, FordFlags, CAR
 from opendbc.car.interfaces import CarControllerBase, V_CRUISE_MAX
 from opendbc.bluepilot_lateral.hosts.sunnypilot.lateral import BluePilotLateral  # BluePilot
+from opendbc.bluepilot_lateral.can.fordcan_ext import with_angle_mode_bits  # BluePilot
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -53,7 +54,7 @@ class CarController(CarControllerBase):
 
   def update(self, CC, CC_SP, CS, now_nanos):
     can_sends = []
-    bp_active = self.bp.update(CC_SP, self.frame)  # BluePilot
+    bp_active = self.bp.update(CC_SP)  # BluePilot
 
     actuators = CC.actuators
     hud_control = CC.hudControl
@@ -77,7 +78,7 @@ class CarController(CarControllerBase):
     ### lateral control ###
     # send steer msg at 20Hz
     if bp_active and (self.frame % CarControllerParams.STEER_STEP) == 0:  # BluePilot
-      lat_sends, self.apply_curvature_last = self.bp.step_lateral(CC, CS, actuators, self.apply_curvature_last)
+      lat_sends, self.apply_curvature_last = self.bp.step_lateral(CC, CS, self.apply_curvature_last)
       can_sends.extend(lat_sends)
     elif (self.frame % CarControllerParams.STEER_STEP) == 0:
       # Bronco and some other cars consistently overshoot curv requests
@@ -112,10 +113,12 @@ class CarController(CarControllerBase):
         can_sends.append(fordcan.create_lat_ctl_msg(self.packer, self.CAN, CC.latActive, 0., 0., -self.apply_curvature_last, 0.))
 
     # send lka msg at 33Hz
-    if bp_active and (self.frame % CarControllerParams.LKA_STEP) == 0:  # BluePilot
-      can_sends.append(self.bp.step_lka(CC, hud_control))
-    elif (self.frame % CarControllerParams.LKA_STEP) == 0:
-      can_sends.append(fordcan.create_lka_msg(self.packer, self.CAN))
+    if (self.frame % CarControllerParams.LKA_STEP) == 0:
+      lka_msg = fordcan.create_lka_msg(self.packer, self.CAN)
+      # BluePilot: BluePilot's own lateral tells the panda in this frame whether angle mode is engaged
+      # (bluepilot_lateral/can/LANE_ASSIST_DATA1.md)
+      lka_bits = self.bp.lka_bits() if bp_active else None
+      can_sends.append(with_angle_mode_bits(lka_msg, *lka_bits) if lka_bits is not None else lka_msg)
 
     ### longitudinal control ###
     # send acc msg at 50Hz

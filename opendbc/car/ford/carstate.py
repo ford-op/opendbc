@@ -4,6 +4,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.values import DBC, CarControllerParams, FordFlags
 from opendbc.car.interfaces import CarStateBase
+from opendbc.bluepilot_lateral.host_types import PscmStatus  # BluePilot
 
 from opendbc.sunnypilot.car.ford.mads import MadsCarState
 
@@ -22,6 +23,9 @@ class CarState(CarStateBase, MadsCarState):
 
     self.distance_button = 0
     self.lc_button = 0
+    self.pscm_status = None  # BluePilot: set on cars whose steering module reports its status (CAN FD)
+    self.steering_tx_blocked = 0  # BluePilot: steering frames the panda refused, counted by CarInterface.update
+    self.steering_returns: list[tuple[bytes, bool]] = []  # BluePilot: steering frames returned (on the bus or refused)
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
@@ -60,6 +64,8 @@ class CarState(CarStateBase, MadsCarState):
     if self.CP.flags & FordFlags.CANFD:
       # this signal is always 0 on non-CAN FD cars
       ret.steerFaultTemporary |= cp.vl["Lane_Assist_Data3_FD1"]["LatCtlSte_D_Stat"] not in (1, 2, 3)
+      # BluePilot: the steering module's whole lane-centering status, for the lateral controller
+      self.pscm_status = PscmStatus.from_can(cp.vl["Lane_Assist_Data3_FD1"])
 
     # cruise state
     is_metric = cp.vl["INSTRUMENT_PANEL"]["METRIC_UNITS"] == 1 if not self.CP.flags & FordFlags.CANFD else False
