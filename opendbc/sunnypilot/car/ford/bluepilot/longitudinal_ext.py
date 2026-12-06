@@ -41,6 +41,7 @@ class LongitudinalExt:
     self.bp_speed_allow = False
     self.op_brake_actuate_last = False
     self.no_lead_braking = False
+    self.no_lead_brake_bits = False
 
   def update(self, CC, CC_SP, CS, op_accel: float, op_gas: float, accel_due_to_pitch: float):
     """Returns (accel, gas, brake_actuate, precharge_actuate) for the ACCDATA message."""
@@ -106,6 +107,10 @@ class LongitudinalExt:
         # slowdown, so above 50 mph nothing without a lead was braked for; a firmer one now goes through as the car
         # controller rate limits it (3.5 m/s^3 from coasting)
         min_accel = max_accel = 0
+      else:
+        # braking with no lead: the request on this brake channel, never above 0 (the car controller's request can still
+        # be positive when braking starts from acceleration, review: Gemini)
+        min_accel = max_accel = min(op_accel, 0.)
 
       bp_gas = float(np.clip(op_gas, min_gas, max_gas))
       bp_accel = float(np.clip(op_accel, min_accel, max_accel))
@@ -119,8 +124,15 @@ class LongitudinalExt:
       bp_precharge_actuate = bp_accel < PRECHARGE_ACTUATE_TARGET
       if no_lead_brake:
         # braking with no lead passes the planner's request through, which eases off through these thresholds: the
-        # brake and pre-charge bits take the latch with hysteresis (on at -0.14, off at -0.06) instead of flipping
-        bp_brake_actuate = bp_precharge_actuate = op_brake_actuate
+        # brake and pre-charge bits take a latch with hysteresis (on at -0.14, off at -0.06, pitch compensated as the
+        # base's) that starts cleared with each no-lead braking, so nothing earlier carries in
+        if bp_accel + accel_due_to_pitch < BRAKE_ACTUATE_TARGET:
+          self.no_lead_brake_bits = True
+        elif bp_accel + accel_due_to_pitch > BRAKE_ACTUATE_RELEASE:
+          self.no_lead_brake_bits = False
+        bp_brake_actuate = bp_precharge_actuate = self.no_lead_brake_bits
+      else:
+        self.no_lead_brake_bits = False
 
       apply_bp_long = (self.bp_speed_allow and not CS.out.gasPressed and not CS.out.brakePressed and
                        (lead is None or v_lead * 2.23694 > 40.0))

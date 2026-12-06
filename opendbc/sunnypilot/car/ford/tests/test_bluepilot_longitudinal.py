@@ -17,9 +17,6 @@ def cs(mph, gas=False, brake=False):
   return NS(out=NS(vEgo=mph * MPH, gasPressed=gas, brakePressed=brake))
 
 
-ACTIVE = NS(longActive=True)
-
-
 def active(demand):
   """CarControl with openpilot longitudinal active and the planner's demand."""
   return NS(longActive=True, actuators=NS(accel=demand))
@@ -177,6 +174,26 @@ class TestLongitudinalExt(unittest.TestCase):
     self.ext.update(NS(longActive=False, actuators=NS(accel=-1.0)), cc_sp(None), cs(55), -1.0, CarControllerParams.INACTIVE_GAS, 0.0)
     accel, _, brake, precharge = self.drive(55, -0.3, 5, last=0.0)
     self.assertEqual(accel, 0.0)
+    self.assertFalse(brake or precharge)
+
+  def test_no_lead_braking_from_acceleration_never_asks_above_zero(self):
+    # review (Gemini): braking starts while the car controller's last request was positive (crossing 50 mph while
+    # accelerating, lifting off the gas); the brake request stays at or under 0, and a distant lead then ramps from 0
+    accel, _, brake, _ = self.drive(55, -1.0, 1, last=1.5)
+    self.assertEqual(accel, 0.0)
+    self.assertFalse(brake)
+    far = dict(dRel=80.0, vRel=-2.0, vLead=22.0)
+    accel, _, _, _ = self.drive(55, -1.0, 3, far, last=accel)
+    self.assertAlmostEqual(accel, -0.006)
+
+  def test_no_lead_braking_bits_start_cleared(self):
+    # review (Gemini): a brake latch left set by earlier braking behind a lead does not carry into no-lead braking
+    close = dict(dRel=15.0, vRel=-3.0, vLead=20.0)
+    self.drive(55, -0.5, 20, close)
+    accel, _, brake, _ = self.drive(55, -0.3, 250)
+    self.assertFalse(brake)
+    accel, _, brake, precharge = self.drive(55, -0.51, 1, last=accel)
+    accel, _, brake, precharge = self.drive(55, -0.07, 1, last=accel)
     self.assertFalse(brake or precharge)
 
   def test_a_lead_still_ramps_braking_in(self):
