@@ -270,6 +270,22 @@ class TestClusterSpeed(unittest.TestCase):
         self.assertAlmostEqual(self._steady(ford, 19.7, frames=1000).vEgoCluster, _kph(19.5), places=3)  # inside the gap: held
         self.assertAlmostEqual(self._steady(ford, 10).vEgoCluster, _kph(10.5), places=3)  # falling: 0.5 km/h above
 
+  def test_canfd_applies_cluster_calibration_to_abs_speed(self):
+    ford = PackedFrameHarness(CAR.FORD_F_150_MK14)
+    calibration = {"DISPLAY_SPEED_SCALING": 103, "DISPLAY_SPEED_OFFSET": 1}
+    ret = self._steady(ford, 100, Cluster_Info_3_FD1=calibration)
+    self.assertAlmostEqual(ret.vEgo, _kph(100), places=3)
+    self.assertAlmostEqual(ret.vEgoCluster, _kph(103.5), places=3)  # includes 0.5 km/h hysteresis
+    self.assertEqual(self._steady(ford, 1, Cluster_Info_3_FD1=calibration).vEgoCluster, 0.0)
+
+  def test_canfd_without_calibration_uses_measured_speed(self):
+    ford = PackedFrameHarness(CAR.FORD_F_150_MK14)
+    ret = self._steady(ford, 100)
+    self.assertAlmostEqual(ret.vEgoCluster, _kph(99.5), places=3)
+    messages = ford.CI.can_parsers[Bus.pt].message_states.values()
+    self.assertTrue(any(m.name == "Cluster_Info_3_FD1" and m.ignore_alive for m in messages))
+    self.assertFalse(any(m.name == "EngVehicleSpThrottle2" for m in messages))
+
 
 if __name__ == '__main__':
   unittest.main()

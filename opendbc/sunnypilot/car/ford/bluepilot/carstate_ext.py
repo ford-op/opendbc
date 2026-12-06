@@ -94,6 +94,7 @@ def can_messages(CP) -> tuple[list, list]:
     pt += [("Gear_Shift_by_Wire_FD1", 10), ("PowertrainData_10", 10)]
   if CP.flags & FordFlags.CANFD:
     cam.append(("IPMA_Data2", 1))
+    pt.append(("Cluster_Info_3_FD1", float('nan')))  # optional cluster speed calibration
     cam.append(("LaneChange_Disp", float('nan')))  # cluster lane-change display; not on every camera
     # the APIM's GPS, the comma's fallback
     pt += [(name, float('nan')) for name in GPS_NAV_MESSAGES]
@@ -119,6 +120,11 @@ class CarStateExt:
       self.canfd_shifter_values = CANDefine(DBC[CP.carFingerprint][Bus.pt]).dv["Gear_Shift_by_Wire_FD1"]["TrnRng_D_RqGsm"]
 
   def update(self, ret: structs.CarState, ret_sp: structs.CarStateSP, cp, cp_cam) -> None:
+    if self.CP.flags & FordFlags.CANFD and cp.ts_nanos["Cluster_Info_3_FD1"]["DISPLAY_SPEED_SCALING"]:
+      cluster = cp.vl["Cluster_Info_3_FD1"]
+      # Use the ABS speed already read by CarState. Registering the engine-speed message with the wrong
+      # counter layout on some CAN FD Fords can invalidate the powertrain parser.
+      ret.vEgoCluster = ret.vEgoRaw * cluster["DISPLAY_SPEED_SCALING"] / 100 + cluster["DISPLAY_SPEED_OFFSET"] * CV.KPH_TO_MS
     ret_sp.speedLimit = self.traffic_sign_speed_limit(cp_cam)
     self.update_buttons(ret, cp)
     self.car_state_bp = self.hybrid_and_brake_lights(cp, cp_cam)
