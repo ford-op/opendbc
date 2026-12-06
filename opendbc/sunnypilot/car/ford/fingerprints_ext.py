@@ -48,12 +48,23 @@ FW_VERSIONS_EXT = {
       b'PJ6T-14H102-SCG\x00\x00\x00\x00\x00\x00\x00\x00\x00',
     ],
   },
-  CAR.FORD_EXPLORER_MK6: {
+  # the 2025-26 Explorer and Aviator (16-byte lane messages): the steering modules, cameras and radars of the five
+  # vehicle records of these modules (2025 Explorer R1MC-AH, 2026 Explorers R1MC-AH with T1MC-14D007-FAB / -ABC, 2025
+  # Aviators R1MC-AH and V1MC-AA). Its ABS is on FD1 there and its steering module, camera and radar on FD3 (the
+  # records' topology), as on the 2024-26 F-150, whose ABS answers on bus 1 only (logged), so it has no entry.
+  # R1MC-14D003-AE / -AF / -AG are not listed: their receive is not read, so they stay unrecognised
+  CAR.FORD_EXPLORER_MK6_5: {
     (Ecu.eps, 0x730, None): [
-      b'R1MC-14D003-AE\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
-      b'R1MC-14D003-AF\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
-      b'R1MC-14D003-AG\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
       b'R1MC-14D003-AH\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'V1MC-14D003-AA\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+    ],
+    (Ecu.fwdRadar, 0x764, None): [
+      b'RB5T-14D049-AB\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'SJ8T-14D049-AB\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+    ],
+    (Ecu.fwdCamera, 0x706, None): [
+      b'RC5T-14H102-ABN\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'TJ8T-14H102-ABH\x00\x00\x00\x00\x00\x00\x00\x00\x00',
     ],
   },
   CAR.FORD_EXPEDITION_MK4: {
@@ -64,6 +75,25 @@ FW_VERSIONS_EXT = {
   CAR.FORD_F_150_MK14: {
     (Ecu.eps, 0x730, None): [
       b'MB3C-14D003-AA\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+    ],
+  },
+  # the 2024-26 F-150 with 16-byte lane messages; its ABS answers the firmware query on bus 1 only, so it has no entry.
+  # The radars and cameras as logged on a 2025 and a 2026 F-150 and as built in the vehicle records with RL14-14D003-AC
+  # (2024 camera -ACA, 2025 -ABG, 2026 -ABR / -ABS; radar RB5T-14D049-AB on 2024-25, SJ8T-14D049-AB on 2026 and as
+  # logged on the 2025 truck since)
+  CAR.FORD_F_150_MK14_5: {
+    (Ecu.eps, 0x730, None): [
+      b'RL14-14D003-AC\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+    ],
+    (Ecu.fwdRadar, 0x764, None): [
+      b'RB5T-14D049-AB\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'SJ8T-14D049-AB\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+    ],
+    (Ecu.fwdCamera, 0x706, None): [
+      b'SJ8T-14H102-ABG\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'SJ8T-14H102-ABR\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'SJ8T-14H102-ABS\x00\x00\x00\x00\x00\x00\x00\x00\x00',
+      b'SJ8T-14H102-ACA\x00\x00\x00\x00\x00\x00\x00\x00\x00',
     ],
   },
   CAR.FORD_F_150_LIGHTNING_MK1: {

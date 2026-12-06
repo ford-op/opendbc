@@ -5,22 +5,32 @@ Every Ford gets the alpha longitudinal toggle, and the toggle decides: on = open
 longitudinal, off = the car's own ACC. Upstream only offers the toggle on Fords without a
 radar in the DBC (CAN FD) and always runs openpilot longitudinal on the CAN Fords that have one.
 
+The 16-byte Fords (FordFlags.TRON: the 2024-26 F-150, the 2025-26 Explorer and Aviator) are the exception: the
+car's own ACC, and no toggle.
+
 Called at the end of CarInterface._get_params() in opendbc/car/ford/interface.py.
 """
+from opendbc.bluepilot_lateral.core.strategy import status_on_0x417
 from opendbc.car import structs
 from opendbc.car.ford.fordcan import CanBus
-from opendbc.car.ford.values import FordFlags, FordSafetyFlags
+from opendbc.car.ford.values import CAR, FordFlags, FordSafetyFlags
 from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import FORD_FLAG_BP_HEV_BATTERY_DATA, FORD_FLAG_BP_HEV_CLUSTER_DATA
 
 # Safety param bit (ford.h): restrict a CAN Ford to the stock TX set (no ACCDATA), so the car's
 # own ACC runs. Upstream's CAN Ford always gets the longitudinal set, so the bit is BluePilot's
 # own and the top bit, as far as possible from where upstream adds Ford flags.
 FORD_SAFETY_BP_STOCK_LONG = 0x8000
+# Safety param bit (ford.h): the steering module sends its lane-centering status on 0x417 (TrailerAid_Data2 byte 2,
+# the 2020-24 Explorer's programs), so the panda can forward the camera's Lane_Assist_Data1 while openpilot isn't
+# steering. Below bit 9: StarPilot packs BluePilot's startup bits into bits 9-15
+FORD_SAFETY_BP_STATUS_417 = 0x100
 
 
-def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint) -> None:
-  ret.alphaLongitudinalAvailable = True
-  ret.openpilotLongitudinalControl = bool(alpha_long)
+def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint, car_fw=()) -> None:
+  # the 16-byte Fords (FordFlags.TRON): Ford's own ACC and no toggle, as car/ford/interface.py leaves it
+  tron = bool(ret.flags & FordFlags.TRON)
+  ret.alphaLongitudinalAvailable = not tron
+  ret.openpilotLongitudinalControl = bool(alpha_long) and not tron
 
   safety = ret.safetyConfigs[-1]
   if ret.openpilotLongitudinalControl:
@@ -29,6 +39,9 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     safety.safetyParam &= ~FordSafetyFlags.LONG_CONTROL.value
     if not ret.flags & FordFlags.CANFD:
       safety.safetyParam |= FORD_SAFETY_BP_STOCK_LONG
+  # the panda reads the module's lane-centering status on 0x417 there (lka_ext.py, modes/ford.h)
+  if not ret.flags & FordFlags.CANFD and status_on_0x417(car_fw):
+    safety.safetyParam |= FORD_SAFETY_BP_STATUS_417
 
   # hybrid/EV data the car state reads (carstate_ext.py), from the fingerprint: the cluster's
   # hybrid display message, and all three traction battery messages
@@ -39,6 +52,12 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     ret.flags |= FORD_FLAG_BP_HEV_BATTERY_DATA
 
 
-def apply_ford_ext_params_sp(ret: structs.CarParamsSP) -> None:
+def apply_ford_ext_params_sp(ret: structs.CarParamsSP, stock_cp: structs.CarParams) -> None:
   """Called at the end of CarInterface._get_params_sp() in opendbc/car/ford/interface.py."""
-  ret.intelligentCruiseButtonManagementAvailable = True  # ICBM: sunnypilot/car/ford/bluepilot/icbm.py
+  # ICBM: sunnypilot/car/ford/bluepilot/icbm.py. Not on the 16-byte platforms (FordFlags.TRON): their set-speed presses
+  # have not been tried on those cars, and the only button presses sent there are upstream's
+  ret.intelligentCruiseButtonManagementAvailable = not stock_cp.flags & FordFlags.TRON
+  # the F-150 2021-23 with openpilot longitudinal: openpilot keeps its own cruise speed and the car controller steps the
+  # PCM's set speed to it (icbm.py SetSpeedStepExt); the driver's presses move both
+  if stock_cp.openpilotLongitudinalControl and stock_cp.carFingerprint == CAR.FORD_F_150_MK14:
+    ret.pcmCruiseSpeed = False
