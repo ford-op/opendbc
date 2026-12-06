@@ -87,11 +87,35 @@ class TestLongitudinalExt(unittest.TestCase):
     accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead)
     self.assertAlmostEqual(accel, -0.002)
 
-  def test_no_lead_holds_accel(self):
-    # BP7 behavior, ported as-is (#16 follow-up)
-    accel, _, brake, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, frames=3)
-    self.assertEqual(accel, 0.0)
-    self.assertFalse(brake)
+  def test_no_lead_coasts_a_gentle_slowdown(self):
+    # BP7 behavior: with no lead a slowdown within the coasting band is coasted, not braked
+    for op_accel in (-0.1, -0.3, -0.5):
+      with self.subTest(op_accel=op_accel):
+        self.ext = LongitudinalExt()
+        accel, _, brake, _ = self.run_at(55, op_accel, CarControllerParams.INACTIVE_GAS, frames=3)
+        self.assertEqual(accel, 0.0)
+        self.assertFalse(brake)
+
+  def test_no_lead_brakes_past_the_coasting_band(self):
+    # a red light, a curve or a lower limit with no lead above 50 mph: the planner's braking goes through, less the
+    # band, at once (the onset ramp is for following a lead). BP7 held it at 0 (#16 follow-up)
+    for op_accel, want in ((-0.6, -0.1), (-1.0, -0.5), (-2.0, -1.5)):
+      with self.subTest(op_accel=op_accel):
+        self.ext = LongitudinalExt()
+        accel, _, brake, _ = self.run_at(55, op_accel, CarControllerParams.INACTIVE_GAS, frames=3)
+        self.assertAlmostEqual(accel, want)
+        self.assertEqual(brake, want < -0.14)
+
+  def test_no_lead_braking_rises_with_the_planner(self):
+    # the brake request follows the planner's own profile from the band edge, with no step
+    out = [self.run_at(55, a, CarControllerParams.INACTIVE_GAS)[0] for a in (-0.4, -0.5, -0.55, -0.7, -1.2)]
+    for got, want in zip(out, (0.0, 0.0, -0.05, -0.2, -0.7), strict=True):
+      self.assertAlmostEqual(got, want)
+
+  def test_a_lead_still_ramps_braking_in(self):
+    lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
+    accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead, frames=3)
+    self.assertAlmostEqual(accel, -0.006)
 
   def test_disabled_is_upstream_accel(self):
     lead = dict(dRel=30.0, vRel=-2.0, vLead=28.0)

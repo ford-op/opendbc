@@ -23,6 +23,9 @@ BPX_LONG_PARAMS = {
 
 MAX_URBAN_SPEED_MPH = 45.0
 FOLLOWING_ACCEL_ROC = 0.002  # max accel change per step in following mode
+# with no lead, a planner slowdown down to this is coasted (BP7); past it the planner's braking goes through, less
+# this band, so a red light, a curve or a lower limit is braked for above 50 mph too
+NO_LEAD_COAST_BAND = -0.5  # m/s^2
 
 # brake and pre-charge hysteresis, m/s^2
 BRAKE_ACTUATE_TARGET = -0.14
@@ -85,15 +88,17 @@ class LongitudinalExt:
         elif v_rel <= 0.1:  # pacing: capped gas
           min_gas, max_gas = 0.0, 0.2 + accel_due_to_pitch
       else:
-        # BP7 behavior, kept for the port: with no lead, accel is held at 0 (no braking) while BP
-        # longitudinal applies (#16 follow-up)
-        min_accel = max_accel = 0
+        # no lead: BP7 coasts through a gentle slowdown instead of braking. It held the brake request at 0 for any
+        # slowdown, so above 50 mph nothing without a lead was braked for; past the coasting band the planner's
+        # braking now goes through, less the band, so it starts from 0 with no step
+        min_accel = max_accel = min(0., op_accel - NO_LEAD_COAST_BAND)
 
       bp_gas = float(np.clip(op_gas, min_gas, max_gas))
       bp_accel = float(np.clip(op_accel, min_accel, max_accel))
 
-      # dampen the initial brake hit unless a collision is close
-      if ttc_sec > 8.0 and lead_time_sec > 0.5:
+      # dampen the initial brake hit behind a lead unless a collision is close (with no lead the planner's own
+      # profile is smooth, and this ramp, 0.1 m/s^2 per second, held braking back for a red light)
+      if lead is not None and ttc_sec > 8.0 and lead_time_sec > 0.5:
         bp_accel = float(np.clip(bp_accel, self.bp_accel_last - FOLLOWING_ACCEL_ROC, 999))
 
       bp_brake_actuate = bp_accel < BRAKE_ACTUATE_TARGET
