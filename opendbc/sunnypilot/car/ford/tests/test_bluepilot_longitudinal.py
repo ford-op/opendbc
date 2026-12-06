@@ -196,6 +196,14 @@ class TestLongitudinalExt(unittest.TestCase):
     accel, _, brake, precharge = self.drive(55, -0.07, 1, last=accel)
     self.assertFalse(brake or precharge)
 
+  def test_the_bypass_clears_the_no_lead_brake_bits(self):
+    # review round 6 (Codex): bits latched during no-lead braking do not survive the bypass
+    accel, _, brake, _ = self.drive(55, -1.0, 60)
+    self.assertTrue(brake)
+    self.ext.update(active(-1.0), cc_sp(None, disable_BP_long_UI=b"1"), cs(55), -1.0, CarControllerParams.INACTIVE_GAS, 0.0)
+    accel, _, brake, precharge = self.drive(55, -0.6, 1, last=-0.05)
+    self.assertFalse(brake or precharge)
+
   def test_a_lead_still_ramps_braking_in(self):
     lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
     accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead, frames=3)

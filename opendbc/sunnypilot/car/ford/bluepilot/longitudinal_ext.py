@@ -66,7 +66,7 @@ class LongitudinalExt:
     accel, gas = op_accel, op_gas
     brake_actuate = precharge_actuate = op_brake_actuate
     if disable_bp_long or not CC.longActive:
-      self.no_lead_braking = False   # no braking history carried across the bypass or a disengage
+      self.no_lead_braking = self.no_lead_brake_bits = False   # nothing carried across the bypass or a disengage
     if not disable_bp_long:
       lead = CC_SP.leadOne if CC_SP.leadOne.status else None
       v_ego = max(CS.out.vEgo, 0.5)
