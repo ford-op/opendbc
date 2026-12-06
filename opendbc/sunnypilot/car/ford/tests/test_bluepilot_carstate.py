@@ -121,7 +121,8 @@ class TestCarStateExt(unittest.TestCase):
         pt, cam = CS.get_can_parsers(CP, structs.CarParamsSP()).values()
         for p in (pt, cam):
           required = {s.name for s in p.message_states.values() if not s.ignore_alive}
-          self.assertFalse(required & {"Cluster_HEV_Data2", "Battery_Traction_1_FD1", "BCM_Lamp_Stat_FD1", "Traffic_RecognitnData"})
+          self.assertFalse(required & {"Cluster_HEV_Data2", "Battery_Traction_1_FD1", "BCM_Lamp_Stat_FD1", "Traffic_RecognitnData",
+                                       "ParkAid_Aud_Warn_Stat", "ParkAid_Aud_Warn_Stat2"})
 
   def test_canfd_reads_required_at_bp7_frequencies(self):
     # registered up front as BP7 does: required, with BP7's timeouts from the first frame
@@ -272,3 +273,51 @@ class TestClusterSpeed(unittest.TestCase):
 
 if __name__ == '__main__':
   unittest.main()
+
+
+class TestParkAid(unittest.TestCase):
+  FRONT = {"PrkAidSnsFlCrnr_D_Stat": 14, "PrkAidSnsFlCntr_D_Stat": 9, "PrkAidSnsFrCntr_D_Stat": 2,
+           "PrkAidSnsFrCrnr_D_Stat": 15, "FpaChime_D_Rq": 3, "RpaChime_D_Rq": 2}
+  REAR = {"PrkAidSnsRlCrnr_D_Stat": 15, "PrkAidSnsRlCntr_D_Stat": 12, "PrkAidSnsRrCntr_D_Stat": 7,
+          "PrkAidSnsRrCrnr_D_Stat": 4, "PrkAidFront_D_Stat": 1, "PrkAidRear_D_Stat": 1}
+
+  def setUp(self):
+    car = CAR.FORD_F_150_MK14
+    CP, self.state = _car_state(car, (0x5A,))
+    self.parsers = self.state.get_can_parsers(CP, structs.CarParamsSP())
+    packer = CANPacker(DBC[car][Bus.pt])
+    camera = self.parsers[Bus.cam].bus
+    self.front = packer.make_can_msg("ParkAid_Aud_Warn_Stat", camera, self.FRONT)
+    self.rear = packer.make_can_msg("ParkAid_Aud_Warn_Stat2", camera, self.REAR)
+    self.now = 0
+
+  def update(self, *frames):
+    self.now += 10_000_000
+    for parser in self.parsers.values():
+      parser.update([(self.now, list(frames))])
+    self.state.update(self.parsers)
+    return self.state.bp.car_state_bp["parkAid"]
+
+  def test_zones_are_numbered_from_left_to_right(self):
+    aid = self.update(self.front, self.rear)
+    self.assertTrue(aid["dataAvailable"])
+    self.assertEqual(aid["frontZones"], [14, 9, 2, 15])
+    self.assertEqual(aid["rearZones"], [15, 12, 7, 4])
+    self.assertEqual((aid["frontStatus"], aid["rearStatus"], aid["frontChime"], aid["rearChime"]), (1, 1, 3, 2))
+
+  def test_data_remains_unavailable_until_both_messages_arrive(self):
+    aid = self.update()
+    self.assertFalse(aid["dataAvailable"])
+    self.assertEqual((aid["frontZones"], aid["rearZones"]), ([0] * 4, [0] * 4))
+    self.assertFalse(self.update(self.front)["dataAvailable"])
+    self.assertTrue(self.update(self.rear)["dataAvailable"])
+
+  def test_a_timed_out_message_clears_its_zones_until_it_returns(self):
+    self.assertTrue(self.update(self.front, self.rear)["dataAvailable"])
+    for _ in range(99):
+      aid = self.update(self.front)
+    self.assertTrue(aid["dataAvailable"])
+    aid = self.update(self.front)
+    self.assertFalse(aid["dataAvailable"])
+    self.assertEqual((aid["rearZones"], aid["rearStatus"]), ([0] * 4, 0))
+    self.assertTrue(self.update(self.rear)["dataAvailable"])

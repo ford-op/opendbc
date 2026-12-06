@@ -4,8 +4,8 @@ BluePilot (full BluePilot only): Ford car state extras, from BluePilot 7.
 - Cruise button events for the steering-wheel combo buttons (Set/+, Set/-, Cancel/Resume) and main
   cruise, so cruise-button management and speed limit assist can track the set speed.
 - The posted speed limit from the camera's traffic sign recognition (CarStateSP.speedLimit).
-- Hybrid/EV drive and battery values, the brake light state and the GPS fix, as `car_state_bp` (the fields of
-  cereal's CarStateBP); the host publishes them as carStateBP.
+- Hybrid/EV drive and battery values, brake lights, GPS and park-aid zones as `car_state_bp`. The host publishes
+  them as cereal's CarStateBP.
 - CAN FD: the set speed's unit and the gear from the shifter, as BP7 reads them; every Ford: BP7's dash speed
   (vEgoCluster) floor and hysteresis.
 
@@ -50,6 +50,13 @@ COMBO_BUTTONS = {
   "CcAslButtnCnclResPress": (ButtonType.cancel, ButtonType.resumeCruise),
 }
 
+# park aid (the camera bus, 5 Hz): eight zones as steps, 15 clear, lower closer, 0 off; left to right from the driver's seat
+PARK_AID_FRONT = ("ParkAid_Aud_Warn_Stat", ("PrkAidSnsFlCrnr_D_Stat", "PrkAidSnsFlCntr_D_Stat", "PrkAidSnsFrCntr_D_Stat",
+                                            "PrkAidSnsFrCrnr_D_Stat"))
+PARK_AID_REAR = ("ParkAid_Aud_Warn_Stat2", ("PrkAidSnsRlCrnr_D_Stat", "PrkAidSnsRlCntr_D_Stat", "PrkAidSnsRrCntr_D_Stat",
+                                            "PrkAidSnsRrCrnr_D_Stat"))
+PARK_AID_STALE_FRAMES = 100  # car state updates (1 s at 100 Hz) without a new frame before the zones count as gone
+
 HEV_POWER_FLOW_MODES = {
   0: "", 1: "Hybrid Drive", 2: "Charging HV Battery", 3: "Idle", 4: "Idle with Charging", 5: "Electric Drive",
   6: "Engine Drive", 7: "Remote Start", 8: "Charge Complete", 9: "Fast Charge Complete", 10: "Fast Charging",
@@ -77,7 +84,7 @@ def can_messages(CP) -> tuple[list, list]:
   if CP.flags & FORD_FLAG_BP_HEV_BATTERY_DATA:
     pt += [(m, float('nan')) for m in ("Battery_Traction_1_FD1", "Battery_Traction_3_FD1", "Battery_Traction_4_FD1", "MtrTracData_1_FD1")]
   # the posted limit: optional on every Ford (BP7 required it on CAN FD, so a CAN FD Ford without sign recognition lost CAN validity)
-  cam = [("Traffic_RecognitnData", float('nan'))]
+  cam = [(name, float('nan')) for name in ("Traffic_RecognitnData", PARK_AID_FRONT[0], PARK_AID_REAR[0])]
   # a 1 Hz message the camera can burst at 11-21 Hz: left to learn its rate, the parser can learn a short timeout
   # from a burst and drop CAN validity every second (BluePilotDev/bluepilot#287)
   cam.append(("IPMA_Data", 1))
@@ -106,6 +113,7 @@ class CarStateExt:
     self.cruise_enabled_prev = False
     self.main_cruise_pressed_recently = False
     self.car_state_bp: dict = {}
+    self.park_aid_seen: dict[str, tuple[int, int]] = {}  # frame timestamp and age in updates per message
     self.lane_change_disp_stock: dict | None = None  # the camera's last 0x4D6 frame, once one has arrived
     if _canfd_automatic(CP):
       self.canfd_shifter_values = CANDefine(DBC[CP.carFingerprint][Bus.pt]).dv["Gear_Shift_by_Wire_FD1"]["TrnRng_D_RqGsm"]
@@ -114,6 +122,7 @@ class CarStateExt:
     ret_sp.speedLimit = self.traffic_sign_speed_limit(cp_cam)
     self.update_buttons(ret, cp)
     self.car_state_bp = self.hybrid_and_brake_lights(cp, cp_cam)
+    self.car_state_bp["parkAid"] = self.park_aid(cp_cam)
     if self.CP.flags & FordFlags.CANFD and cp_cam.ts_nanos["LaneChange_Disp"]["LaneChgStat_D_Dsply"] > 0:
       self.lane_change_disp_stock = dict(cp_cam.vl["LaneChange_Disp"])
 
@@ -221,3 +230,29 @@ class CarStateExt:
                      socMaxPerc=batt3["BattTracSoc_Pc_MxPrtct"], socActual=batt4["BattTracSoc2_Pc_Actl"])
 
     return dict(hybridDrive=drive, hybridBattery=battery, brakeLightStatus=lights, gps=car_state_bp_gps(cp))
+
+  def _park_aid_fresh(self, cp_cam, msg: str, sig: str) -> bool:
+    """A frame of `msg` arrived in the last PARK_AID_STALE_FRAMES updates: an optional message keeps its last values
+    after it stops, and the zones must not stay on screen from a module that went quiet."""
+    ts = cp_cam.ts_nanos[msg][sig]
+    last_ts, since = self.park_aid_seen.get(msg, (0, 0))
+    since = 0 if ts != last_ts else since + 1
+    self.park_aid_seen[msg] = (ts, since)
+    return ts > 0 and since < PARK_AID_STALE_FRAMES
+
+  def park_aid(self, cp_cam) -> dict:
+    """The module's parking zones and status for cereal's CarStateBP.ParkAid."""
+    (front_msg, front_sigs), (rear_msg, rear_sigs) = PARK_AID_FRONT, PARK_AID_REAR
+    front_ok = self._park_aid_fresh(cp_cam, front_msg, front_sigs[0])
+    rear_ok = self._park_aid_fresh(cp_cam, rear_msg, rear_sigs[0])
+    front, rear = cp_cam.vl[front_msg], cp_cam.vl[rear_msg]
+    return dict(
+      dataAvailable=front_ok and rear_ok,
+      frontStatus=int(rear["PrkAidFront_D_Stat"]) if rear_ok else 0,
+      rearStatus=int(rear["PrkAidRear_D_Stat"]) if rear_ok else 0,
+      frontZones=[int(front[s]) for s in front_sigs] if front_ok else [0] * 4,
+      rearZones=[int(rear[s]) for s in rear_sigs] if rear_ok else [0] * 4,
+      frontChime=int(front["FpaChime_D_Rq"]) if front_ok else 0,
+      rearChime=int(front["RpaChime_D_Rq"]) if front_ok else 0,
+      fault=int(rear["PrkAid_D_Falt"]) if rear_ok else 0,
+    )
