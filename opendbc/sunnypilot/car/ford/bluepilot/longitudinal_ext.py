@@ -64,6 +64,8 @@ class LongitudinalExt:
 
     accel, gas = op_accel, op_gas
     brake_actuate = precharge_actuate = op_brake_actuate
+    if disable_bp_long or not CC.longActive:
+      self.no_lead_braking = False   # no braking history carried across the bypass or a disengage
     if not disable_bp_long:
       lead = CC_SP.leadOne if CC_SP.leadOne.status else None
       v_ego = max(CS.out.vEgo, 0.5)
@@ -115,6 +117,10 @@ class LongitudinalExt:
 
       bp_brake_actuate = bp_accel < BRAKE_ACTUATE_TARGET
       bp_precharge_actuate = bp_accel < PRECHARGE_ACTUATE_TARGET
+      if no_lead_brake:
+        # braking with no lead passes the planner's request through, which eases off through these thresholds: the
+        # brake and pre-charge bits take the latch with hysteresis (on at -0.14, off at -0.06) instead of flipping
+        bp_brake_actuate = bp_precharge_actuate = op_brake_actuate
 
       apply_bp_long = (self.bp_speed_allow and not CS.out.gasPressed and not CS.out.brakePressed and
                        (lead is None or v_lead * 2.23694 > 40.0))

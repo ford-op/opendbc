@@ -153,6 +153,25 @@ class TestLongitudinalExt(unittest.TestCase):
     self.assertEqual(accel, 0.0)
     self.assertFalse(brake)
 
+  def test_no_lead_braking_bits_hold_while_easing_off(self):
+    # review round 3: easing off through -0.14 and -0.12 the bits stay on until the request is back above -0.06
+    accel, _, brake, _ = self.drive(55, -1.0, 60)
+    self.assertTrue(brake)
+    for demand in (-0.141, -0.139, -0.141, -0.119, -0.121, -0.07):
+      accel, _, brake, precharge = self.drive(55, demand, 1, last=accel)
+      self.assertTrue(brake and precharge, demand)
+    accel, _, brake, precharge = self.drive(55, -0.05, 1, last=accel)
+    self.assertFalse(brake or precharge)
+
+  def test_the_bypass_ends_no_lead_braking(self):
+    # review round 3: braking history does not carry across the bypass into an unrelated gentle slowdown
+    self.drive(55, -1.0, 60)
+    for _ in range(5):
+      self.ext.update(active(-0.3), cc_sp(None, disable_BP_long_UI=b"1"), cs(55), -0.3, CarControllerParams.INACTIVE_GAS, 0.0)
+    accel, _, brake, _ = self.drive(55, -0.3, 5, last=-0.3)
+    self.assertEqual(accel, 0.0)
+    self.assertFalse(brake)
+
   def test_a_lead_still_ramps_braking_in(self):
     lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
     accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead, frames=3)
