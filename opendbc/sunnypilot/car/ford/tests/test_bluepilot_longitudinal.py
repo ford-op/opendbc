@@ -172,6 +172,13 @@ class TestLongitudinalExt(unittest.TestCase):
     self.assertEqual(accel, 0.0)
     self.assertFalse(brake)
 
+  def test_an_inactive_frame_never_arms_no_lead_braking(self):
+    # review round 4: a firm demand on a frame with longitudinal inactive, then an engage into a gentle slowdown: coast
+    self.ext.update(NS(longActive=False, actuators=NS(accel=-1.0)), cc_sp(None), cs(55), -1.0, CarControllerParams.INACTIVE_GAS, 0.0)
+    accel, _, brake, precharge = self.drive(55, -0.3, 5, last=0.0)
+    self.assertEqual(accel, 0.0)
+    self.assertFalse(brake or precharge)
+
   def test_a_lead_still_ramps_braking_in(self):
     lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
     accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead, frames=3)

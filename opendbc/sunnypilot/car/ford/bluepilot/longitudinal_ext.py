@@ -88,7 +88,7 @@ class LongitudinalExt:
       # with no lead, braking starts once the planner's demand is past the coasting band and goes on, following the
       # planner, until its request is back above the brake release; one threshold for both let a demand wavering at
       # the band release the brakes in a frame
-      if lead is not None:
+      if lead is not None or not CC.longActive:
         self.no_lead_braking = False
       elif CC.actuators.accel < NO_LEAD_COAST_BAND:
         self.no_lead_braking = True
