@@ -124,7 +124,7 @@ class TestHudExt(unittest.TestCase):
       for f in range(1, 37):
         self.assertNotIn(LKAS_UI, self.step(f, lat=False), (field, f))
       sent = self.step(37, lat=False, ipma_stock=stock("IPMA_Data", **{field: value}))
-      self.assertIn(LKAS_UI, sent, field)
+      self.assertTrue(LKAS_UI in sent, field)
       self.assertEqual(sent[LKAS_UI][field], value)
       self.assertNotIn(ACC_UI, sent, field)  # 0x18A keeps its own clock
 

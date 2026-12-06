@@ -1,4 +1,4 @@
-"""BluePilot: the Fords whose camera sends 16-byte lane messages are recognised by their firmware.
+"""BluePilot: the Fords whose camera sends 16-byte lane messages are recognized by their firmware.
 
 The F-150 identities are the firmware answers logged at start-up on a 2025 F-150 and a
 2026 F-150, and the 2025 truck's answers with its radar and camera as its vehicle
@@ -78,7 +78,7 @@ class TestSixteenByteIdentities(unittest.TestCase):
   def test_the_unread_2025_explorer_strategies_select_no_platform(self):
     # R1MC-14D003-AE / -AF / -AG: earlier 2025 strategies whose receive is not read. Ford's fuzzy rule alone would take
     # them for the 16-byte platform (platform code 1MC, year R) and car init would arm the 16-byte mode; a 16-byte
-    # platform needs its steering module's strategy listed exactly, so they match nothing and stay unrecognised
+    # platform needs its steering module's strategy listed exactly, so they match nothing and stay unrecognized
     for level in ("AE", "AF", "AG"):
       for abs_on_bus0 in (False, True):
         with self.subTest(level=level, abs_on_bus0=abs_on_bus0):
@@ -113,7 +113,7 @@ class TestSixteenByteIdentities(unittest.TestCase):
         self.assertEqual(match_fw_to_car(car_fw(bus0, {**bus0, Ecu.abs: "TL1C-2D053-AB"}), VIN_UNKNOWN, log=False)[1], set())
 
   def test_no_vin_fallback_for_them(self):
-    # the VIN fallback has no 2024-26 F-150 and no 2025-26 Explorer: a car whose firmware matches nothing stays unrecognised
+    # the VIN fallback has no 2024-26 F-150 and no 2025-26 Explorer: a car whose firmware matches nothing stays unrecognized
     for vin in ("1FTFW3L51SKXXXXXX", "1FMUK8KH9SGXXXXXX", "1FMWK8GC7TGXXXXXX", "5LM5J9XC2SGXXXXXX"):
       with self.subTest(vin=vin):
         self.assertEqual(match_vin_to_car(vin), set())

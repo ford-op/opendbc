@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace as NS
 
 from opendbc.can import CANPacker
-from opendbc.car.ford.fordcan import create_lka_msg
+from opendbc.car.ford.fordcan import CanBus, create_lka_msg
 from opendbc.car.ford.values import FordFlags
 from opendbc.sunnypilot.car.ford.bluepilot import turn_request as tr
 from opendbc.sunnypilot.car.ford.tests.test_bluepilot_tron import Drive, MSG_Lane_Assist_Data1, STEPS_BEFORE, \
@@ -46,7 +46,7 @@ class TestTurnRequest(unittest.TestCase):
     self.assertTrue(tr.TURN_REQUEST_PARAMS["BPLaneChangeBlinkerHold"])  # on when the host doesn't publish it
 
   def test_frame_has_the_field_at_bits_36_35_and_nothing_else_changes(self):
-    base = create_lka_msg(CANPacker(TRON_DBC), NS(main=0))
+    base = create_lka_msg(CANPacker(TRON_DBC), CanBus(fingerprint={0: {}}))  # main bus 0
     self.assertEqual(len(base[1]), 16)
     self.assertEqual(tr.with_turn_request(base, tr.TURN_NONE), base)
     for request in (tr.TURN_LEFT, tr.TURN_RIGHT):

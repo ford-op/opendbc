@@ -502,13 +502,13 @@ class TestFordLongitudinal(unittest.TestCase):
       h.step(0.5, 20.0, set_speed=50 * CV.MPH_TO_MS, pcm_set_mph=45)
       up += self.presses(h)
     self.assertEqual(up, ["CcAslButtnSetIncPress"] * len(up))
-    self.assertIn(len(up), (4, 5))
+    self.assertTrue(len(up) in (4, 5))
     down = []
     for _ in range(50):
       h.step(0.5, 20.0, set_speed=40 * CV.MPH_TO_MS, pcm_set_mph=45)
       down += self.presses(h)
     self.assertEqual(down, ["CcAslButtnSetDecPress"] * len(down))
-    self.assertIn(len(down), (4, 5))
+    self.assertTrue(len(down) in (4, 5))
     for set_speed, pcm in ((45, 45), (10, 15), (0, 45)):
       for _ in range(50):
         h.step(0.5, 20.0, set_speed=set_speed * CV.MPH_TO_MS, pcm_set_mph=pcm)

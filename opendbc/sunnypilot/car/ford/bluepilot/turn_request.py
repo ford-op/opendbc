@@ -13,7 +13,7 @@ controlsd while the lane change state isn't off), only while openpilot steers. T
 (LkaActvStats_D2_Req) in 0x3CA, so the request passes.
 
 Bytes 8-15 of the camera's 0x3CA carry a counter and an authentication code; openpilot sends zeros there. The steering
-module steers on openpilot's unsigned LateralMotionControl2, but whether the column module honours an unsigned turn
+module steers on openpilot's unsigned LateralMotionControl2, but whether the column module honors an unsigned turn
 request is known only from the road. If it doesn't, the blinker behaves as it does without this.
 
 TRON only: the only platform the field was decoded on. Setting: BPLaneChangeBlinkerHold, from CarControlSP.params.

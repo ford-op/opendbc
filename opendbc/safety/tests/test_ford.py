@@ -417,7 +417,8 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.assertAlmostEqual(self.safety.get_curvature_meas_max(), zero, delta=1)
 
   def test_learnt_yaw_offset(self):
-    """BluePilot: a healthy truck whose brake module has learnt the restraints module's yaw offset: 0x091 reads the truck's yaw rate plus the offset, 0x077 the truck's own, which the steering module steers
+    """BluePilot: a healthy truck whose brake module has learnt the restraints module's yaw offset: 0x091 reads the truck's yaw rate plus the offset,
+    0x077 the truck's own, which the steering module steers
     on. Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
     brake module can learn (up to its clamp, 0.1745 rad/s: yaw-band 19.8.2), and the band still holds the command to
     0x077: a command 0.0025 1/m beside it is refused. On a band measured on 0x091 the fleet's 0.025 rad/s alone moved

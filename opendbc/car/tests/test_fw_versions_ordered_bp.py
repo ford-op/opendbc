@@ -35,10 +35,10 @@ class TestOrderedQueryAsksTheCarsBrand(unittest.TestCase):
     with patch.object(fw_versions, "get_brand_ecu_matches", return_value={"mazda": [True] * 5 + [False],
                                                                           "ford": [True] * 5 + [False] * 2}), \
          patch.object(fw_versions, "get_fw_versions", side_effect=fake_get_fw_versions):
-      car_fw = fw_versions.get_fw_versions_ordered(None, None, None, MACHE_VIN, set())
+      car_fw = fw_versions.get_fw_versions_ordered(lambda wait_for_one=False: [], lambda msgs: None, lambda obd: None, MACHE_VIN, set())
 
     self.assertEqual(asked, ["mazda", "ford"])
-    self.assertIn("ford", {f.brand for f in car_fw})
+    self.assertTrue("ford" in {f.brand for f in car_fw})
 
   def test_a_match_from_the_brand_just_asked_still_ends_the_query(self):
     asked = []
@@ -50,7 +50,7 @@ class TestOrderedQueryAsksTheCarsBrand(unittest.TestCase):
     with patch.object(fw_versions, "get_brand_ecu_matches", return_value={"ford": [True] * 5 + [False] * 2,
                                                                           "mazda": [True] * 4 + [False] * 2}), \
          patch.object(fw_versions, "get_fw_versions", side_effect=fake_get_fw_versions):
-      fw_versions.get_fw_versions_ordered(None, None, None, MACHE_VIN, set())
+      fw_versions.get_fw_versions_ordered(lambda wait_for_one=False: [], lambda msgs: None, lambda obd: None, MACHE_VIN, set())
 
     self.assertEqual(asked, ["ford"])
 

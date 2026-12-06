@@ -52,7 +52,7 @@ FW_VERSIONS_EXT = {
   # vehicle records of these modules (2025 Explorer R1MC-AH, 2026 Explorers R1MC-AH with T1MC-14D007-FAB / -ABC, 2025
   # Aviators R1MC-AH and V1MC-AA). Its ABS is on FD1 there and its steering module, camera and radar on FD3 (the
   # records' topology), as on the 2024-26 F-150, whose ABS answers on bus 1 only (logged), so it has no entry.
-  # R1MC-14D003-AE / -AF / -AG are not listed: their receive is not read, so they stay unrecognised
+  # R1MC-14D003-AE / -AF / -AG are not listed: their receive is not read, so they stay unrecognized
   CAR.FORD_EXPLORER_MK6_5: {
     (Ecu.eps, 0x730, None): [
       b'R1MC-14D003-AH\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00',

@@ -1,3 +1,5 @@
+from typing import cast
+
 import numpy as np
 from opendbc.car import DT_CTRL, Bus, get_safety_config, structs
 from opendbc.car.carlog import carlog
@@ -55,12 +57,13 @@ class CarInterface(CarInterfaceBase):
     main = CanBus(self.CP).main
     rejected, returned = main + CAN_REJECTED_BUS_OFFSET, main + CAN_RETURNED_BUS_OFFSET
     # (address, data, source) by position: CanData, or a plain tuple as some hosts' tests pass
-    self.CS.steering_tx_blocked += sum(f[2] == rejected and f[0] in STEERING_ADDRS for _, frames in can_packets for f in frames)
+    CS = cast(CarState, self.CS)  # Ford's own car state (CarState above), which carries these fields
+    CS.steering_tx_blocked += sum(f[2] == rejected and f[0] in STEERING_ADDRS for _, frames in can_packets for f in frames)
     # and every steering frame that came back, in order, with its bytes: on the bus (True) or refused (False), so BluePilot
     # lateral knows which of its frames the panda took (the controller takes them, core/carcontroller_ext.py)
-    self.CS.steering_returns += [(bytes(f[1]), f[2] == returned) for _, frames in can_packets for f in frames
+    CS.steering_returns += [(bytes(f[1]), f[2] == returned) for _, frames in can_packets for f in frames
                                  if f[2] in (rejected, returned) and f[0] in STEERING_ADDRS]
-    del self.CS.steering_returns[:-STEERING_RETURNS_KEPT]
+    del CS.steering_returns[:-STEERING_RETURNS_KEPT]
     return super().update(can_packets)
 
   @staticmethod
