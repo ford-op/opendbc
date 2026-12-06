@@ -20,13 +20,29 @@ def cs(mph, gas=False, brake=False):
 ACTIVE = NS(longActive=True)
 
 
+def active(demand):
+  """CarControl with openpilot longitudinal active and the planner's demand."""
+  return NS(longActive=True, actuators=NS(accel=demand))
+
+
+ONSET = 0.07  # the car controller's brake onset limit per ACC frame (3.5 m/s^3 at 50 Hz), against the last sent
+
+
 class TestLongitudinalExt(unittest.TestCase):
   def setUp(self):
     self.ext = LongitudinalExt()
 
   def run_at(self, mph, op_accel, op_gas, lead=None, pitch=0.0, frames=1, **params):
     for _ in range(frames):
-      out = self.ext.update(ACTIVE, cc_sp(lead, **params), cs(mph), op_accel, op_gas, pitch)
+      out = self.ext.update(active(op_accel), cc_sp(lead, **params), cs(mph), op_accel, op_gas, pitch)
+    return out
+
+  def drive(self, mph, demand, frames, lead=None, last=0.0):
+    """As the car controller calls it: the planner's demand, rate limited against the accel sent last frame."""
+    out = None
+    for _ in range(frames):
+      out = self.ext.update(active(demand), cc_sp(lead), cs(mph), max(demand, last - ONSET), CarControllerParams.INACTIVE_GAS, 0.0)
+      last = out[0]
     return out
 
   def test_below_50_mph_is_upstream_accel(self):
@@ -97,20 +113,32 @@ class TestLongitudinalExt(unittest.TestCase):
         self.assertFalse(brake)
 
   def test_no_lead_brakes_past_the_coasting_band(self):
-    # a red light, a curve or a lower limit with no lead above 50 mph: the planner's braking goes through, less the
-    # band, at once (the onset ramp is for following a lead). BP7 held it at 0 (#16 follow-up)
-    for op_accel, want in ((-0.6, -0.1), (-1.0, -0.5), (-2.0, -1.5)):
-      with self.subTest(op_accel=op_accel):
+    # a red light, a curve or a lower limit with no lead above 50 mph, from steady cruising: the planner's braking goes
+    # through as the car controller rate limits it, up to the full request. BP7 held it at 0 (#16 follow-up)
+    for demand in (-0.6, -2.0, CarControllerParams.ACCEL_MIN):
+      with self.subTest(demand=demand):
         self.ext = LongitudinalExt()
-        accel, _, brake, _ = self.run_at(55, op_accel, CarControllerParams.INACTIVE_GAS, frames=3)
-        self.assertAlmostEqual(accel, want)
-        self.assertEqual(brake, want < -0.14)
+        accel, _, brake, precharge = self.drive(55, demand, 100)
+        self.assertAlmostEqual(accel, demand)
+        self.assertTrue(brake and precharge)
 
-  def test_no_lead_braking_rises_with_the_planner(self):
-    # the brake request follows the planner's own profile from the band edge, with no step
-    out = [self.run_at(55, a, CarControllerParams.INACTIVE_GAS)[0] for a in (-0.4, -0.5, -0.55, -0.7, -1.2)]
-    for got, want in zip(out, (0.0, 0.0, -0.05, -0.2, -0.7), strict=True):
+  def test_no_lead_braking_starts_at_the_car_controllers_onset(self):
+    out = [self.drive(55, -2.0, 1, last=a)[0] for a in (0.0, -0.07, -0.14)]
+    for got, want in zip(out, (-0.07, -0.14, -0.21), strict=True):
       self.assertAlmostEqual(got, want)
+
+  def test_a_lead_lost_mid_brake_keeps_braking(self):
+    close = dict(dRel=10.0, vRel=-5.0, vLead=45.0)   # time to collision 2 s: no onset ramp
+    accel, _, _, _ = self.drive(55, -2.0, 100, close)
+    self.assertAlmostEqual(accel, -2.0)
+    accel, _, brake, _ = self.drive(55, -2.0, 10, None, last=accel)
+    self.assertAlmostEqual(accel, -2.0)
+    self.assertTrue(brake)
+
+  def test_no_lead_gentle_slowdown_stays_coasting_through_the_car_controller(self):
+    accel, _, brake, _ = self.drive(55, -0.4, 100)
+    self.assertEqual(accel, 0.0)
+    self.assertFalse(brake)
 
   def test_a_lead_still_ramps_braking_in(self):
     lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
