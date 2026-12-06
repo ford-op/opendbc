@@ -140,6 +140,19 @@ class TestLongitudinalExt(unittest.TestCase):
     self.assertEqual(accel, 0.0)
     self.assertFalse(brake)
 
+  def test_no_lead_braking_eases_off_with_the_planner_not_at_the_band(self):
+    # review round 2: a demand wavering at the band edge, once braking, keeps braking and follows the planner; the
+    # brakes release only when its request is back above the brake release
+    accel, _, brake, _ = self.drive(55, -0.501, 60)
+    self.assertTrue(brake)
+    for demand in (-0.499, -0.502, -0.498, -0.3):
+      accel, _, _, precharge = self.drive(55, demand, 1, last=accel)
+      self.assertAlmostEqual(accel, demand)
+      self.assertTrue(precharge)
+    accel, _, brake, _ = self.drive(55, -0.04, 5, last=accel)
+    self.assertEqual(accel, 0.0)
+    self.assertFalse(brake)
+
   def test_a_lead_still_ramps_braking_in(self):
     lead = dict(dRel=60.0, vRel=-1.0, vLead=24.0)
     accel, _, _, _ = self.run_at(55, -1.0, CarControllerParams.INACTIVE_GAS, lead, frames=3)

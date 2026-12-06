@@ -40,6 +40,7 @@ class LongitudinalExt:
     self.bp_accel_last = 0.0
     self.bp_speed_allow = False
     self.op_brake_actuate_last = False
+    self.no_lead_braking = False
 
   def update(self, CC, CC_SP, CS, op_accel: float, op_gas: float, accel_due_to_pitch: float):
     """Returns (accel, gas, brake_actuate, precharge_actuate) for the ACCDATA message."""
@@ -82,7 +83,16 @@ class LongitudinalExt:
       # gas/accel limits by lead state: gaining, pacing or trailing
       min_gas = max_gas = op_gas
       min_accel = max_accel = op_accel
-      no_lead_brake = lead is None and CC.actuators.accel < NO_LEAD_COAST_BAND
+      # with no lead, braking starts once the planner's demand is past the coasting band and goes on, following the
+      # planner, until its request is back above the brake release; one threshold for both let a demand wavering at
+      # the band release the brakes in a frame
+      if lead is not None:
+        self.no_lead_braking = False
+      elif CC.actuators.accel < NO_LEAD_COAST_BAND:
+        self.no_lead_braking = True
+      elif op_accel > BRAKE_ACTUATE_RELEASE:
+        self.no_lead_braking = False
+      no_lead_brake = self.no_lead_braking
       if lead is not None:
         if v_rel < -0.1:  # gaining: no gas within 1.5 s
           if lead_time_sec < 1.5:
