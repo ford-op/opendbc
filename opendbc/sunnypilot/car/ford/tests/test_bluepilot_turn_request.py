@@ -16,7 +16,7 @@ def cc(left=False, right=False, lat=True):
   return NS(leftBlinker=left, rightBlinker=right, latActive=lat)
 
 
-def cc_sp(hold=None):
+def cc_sp(hold=True):
   return NS(params=[] if hold is None else [NS(key="BPLaneChangeBlinkerHold", value=b"1" if hold else b"0")])
 
 
@@ -43,7 +43,7 @@ class TestTurnRequest(unittest.TestCase):
   def test_setting(self):
     self.assertEqual(tr.turn_request(self.TRON, cc(left=True), cc_sp(hold=True)), tr.TURN_LEFT)
     self.assertEqual(tr.turn_request(self.TRON, cc(left=True), cc_sp(hold=False)), tr.TURN_NONE)
-    self.assertTrue(tr.TURN_REQUEST_PARAMS["BPLaneChangeBlinkerHold"])  # on when the host doesn't publish it
+    self.assertEqual(tr.turn_request(self.TRON, cc(left=True), cc_sp(hold=None)), tr.TURN_NONE)  # off when the host doesn't publish it
 
   def test_frame_has_the_field_at_bits_36_35_and_nothing_else_changes(self):
     base = create_lka_msg(CANPacker(TRON_DBC), CanBus(fingerprint={0: {}}))  # main bus 0

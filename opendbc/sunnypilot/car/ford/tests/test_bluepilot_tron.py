@@ -102,6 +102,7 @@ class Drive:
     CC_SP = structs.CarControlSP()
     CC_SP.lateralInputs.pandaLateralAllowed = True
     CC_SP.lateralInputs.pandaCarSafety = panda_car_safety
+    CC_SP.params = [structs.CarControlSP.Param(key="BPLaneChangeBlinkerHold", value=b"1")]  # the blinker hold on (turn_request.py)
     _, sends = self.CI.apply(CC.as_reader(), CC_SP, self.t)
     for addr, dat, bus in sends:
       accepted = bool(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)))

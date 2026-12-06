@@ -24,7 +24,7 @@ from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
 
 # setting: the default when the host doesn't publish it
 TURN_REQUEST_PARAMS = {
-  "BPLaneChangeBlinkerHold": True,
+  "BPLaneChangeBlinkerHold": False,
 }
 
 TURN_REQUEST_BYTE = 4
