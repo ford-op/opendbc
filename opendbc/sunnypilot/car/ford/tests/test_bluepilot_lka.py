@@ -76,8 +76,8 @@ class HandoffSim(Sim):
     self.safety.set_timer(set_at)
     self.safety.safety_tx_hook(libsafety_py.make_CANPacket(*inactive_frame(self.packer, self.canfd)))
 
-  def _can(self, v_ego, yaw_rate, pscm_state, capability):
-    msgs = super()._can(v_ego, yaw_rate, pscm_state, capability)
+  def _can(self, v_ego: float, yaw_rate: float, pscm_state: int, capability: int, yaw_rate_077: float | None = None):
+    msgs = super()._can(v_ego, yaw_rate, pscm_state, capability, yaw_rate_077)
     if not self.canfd:
       msgs[-1] = self.packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlSte_D_Stat_417": pscm_state, "LatCtlLim_D_Stat_417": 0})
     return msgs
@@ -154,8 +154,8 @@ class TestFordLaneKeepingAidStartUp(unittest.TestCase):
                         (CAR.FORD_F_150_MK14, harness.F150_2021)):
       with self.subTest(module=module):
         class PeriodicStatus(HandoffSim):
-          def _can(self, *args):
-            msgs = super()._can(*args)
+          def _can(self, v_ego: float, yaw_rate: float, pscm_state: int, capability: int, yaw_rate_077: float | None = None):
+            msgs = super()._can(v_ego, yaw_rate, pscm_state, capability, yaw_rate_077)
             return msgs if (self.canfd or self.t % 1_000_000_000 == 0) else msgs[:-1]
         sim = PeriodicStatus(car=car, module=module)
         try:

@@ -144,6 +144,8 @@ static bool ford_stock_curvature_checks(int desired_curvature, bool steer_contro
     safety.curvature_state.desired_last = 0;
   } else if (violation) {
     safety.curvature_state.desired_last = safety.curvature_state.meas.values[0];
+  } else {
+    // a passed frame keeps the desired_last the check stored
   }
   return violation;
 }
@@ -225,7 +227,8 @@ static void ford_rx_hook(const CANPacket_t *msg) {
     // FIXME: safety can receive yaw before new vehicle speed, it should recompute meas on either received
     // Signal: VehYawComp_W_Actl
     // TODO: we should use the speed which results in the closest angle measurement to the desired angle
-    float ford_yaw_rate = (((float)(GET_BYTES_BE(msg, 2, 2) & 0xFFFU) * 0.03663f) - 75.0f) * (3.14159265f / 180.0f);
+    uint32_t ford_yaw_raw = GET_BYTES_BE(msg, 2, 2) & 0xFFFU;
+    float ford_yaw_rate = (((float)ford_yaw_raw * 0.03663f) - 75.0f) * (3.14159265f / 180.0f);
     float current_curvature = ford_yaw_rate / safety_max_float(vehicle_speed_ms(safety.vehicle_speed.values[0]), 0.1f);
     // convert current curvature into units on CAN for comparison with desired curvature
     update_sample(&safety.curvature_state.meas, ROUND(current_curvature * FORD_STEERING_LIMITS.curvature_to_can));
@@ -325,11 +328,14 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   // Safety check for ACCDATA accel and brake requests
   if (msg->addr == FORD_ACCDATA) {
     // Signal: AccPrpl_A_Rq
-    int gas = (int)(GET_BYTES_BE(msg, 6, 2) & 0x3FFU);
+    uint32_t gas_raw = GET_BYTES_BE(msg, 6, 2) & 0x3FFU;
+    int gas = (int)gas_raw;
     // Signal: AccPrpl_A_Pred
-    int gas_pred = (int)(GET_BYTES_BE(msg, 2, 2) & 0x3FFU);
+    uint32_t gas_pred_raw = GET_BYTES_BE(msg, 2, 2) & 0x3FFU;
+    int gas_pred = (int)gas_pred_raw;
     // Signal: AccBrkTot_A_Rq
-    int accel = (int)(GET_BYTES_BE(msg, 0, 2) & 0x1FFFU);
+    uint32_t accel_raw = GET_BYTES_BE(msg, 0, 2) & 0x1FFFU;
+    int accel = (int)accel_raw;
     // Signal: CmbbDeny_B_Actl
     bool cmbb_deny = GET_BIT(msg, 37U);
 

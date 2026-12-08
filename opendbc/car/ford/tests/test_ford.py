@@ -5,6 +5,7 @@ from opendbc.can.dbc import DBC as CANDBC
 from opendbc.car import DT_CTRL, Bus, gen_empty_fingerprint
 from opendbc.car.structs import CarControl, CarControlSP, CarParams
 from opendbc.car.fw_versions import build_fw_dict
+from opendbc.car.ford.carstate import CarState
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR, DBC, FW_QUERY_CONFIG, FW_PATTERN, FordFlags, FordSafetyFlags, get_platform_codes, match_fw_to_car_fuzzy
@@ -13,6 +14,14 @@ from opendbc.sunnypilot.car.ford.fingerprints_ext import VIN_PLATFORMS
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.testing import fuzzy_test, parameterized
 from opendbc.sunnypilot.car.ford.bluepilot.mads_main_off import MadsMainOffExt
+
+
+def ford_state(CI: CarInterface) -> CarState:
+  """The interface's car state as Ford's own, which carries BluePilot's fields (narrows the type for ty)."""
+  CS = CI.CS
+  assert isinstance(CS, CarState)
+  return CS
+
 
 Ecu = CarParams.Ecu
 
@@ -80,8 +89,8 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     frames = [CanData(0x3D3, b'\x01' * 8, 0x80), CanData(0x083, b'\x02' * 8, 0xC0), CanData(0x3D3, b'\x03' * 8, 0xC0),
               CanData(0x3D3, b'\x04' * 8, 0x82), CanData(0x3D3, b'\x05' * 8, 0x80)]
     CI.update([(10_000_000, frames)])
-    self.assertEqual(CI.CS.steering_returns, [(b'\x01' * 8, True), (b'\x03' * 8, False), (b'\x05' * 8, True)])
-    self.assertEqual(CI.CS.steering_tx_blocked, 1)
+    self.assertEqual(ford_state(CI).steering_returns, [(b'\x01' * 8, True), (b'\x03' * 8, False), (b'\x05' * 8, True)])
+    self.assertEqual(ford_state(CI).steering_tx_blocked, 1)
 
   def test_column_torque_offset_only_where_the_packer_is_read(self):
     """The offset rests on the packer of the F-150 family's programs (F-150 2021-26, Lightning, Ranger). On a platform whose packer
@@ -144,7 +153,7 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     for i in range(3):
       one.update((i * 10_000_000, frames))
       many.update([(i * 10_000_000, frames)])
-    self.assertEqual((one.CS.steering_tx_blocked, many.CS.steering_tx_blocked), (3, 3))
+    self.assertEqual((ford_state(one).steering_tx_blocked, ford_state(many).steering_tx_blocked), (3, 3))
     self.assertEqual(getattr(one.CS, "steering_returns", None), getattr(many.CS, "steering_returns", None))
 
   def test_the_explorers_limit_status_is_read_from_0x417(self):
@@ -166,7 +175,7 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
 
     CI, packer = interface(CAR.FORD_EXPLORER_MK6, ("L1MC-14D003-AL", "MB5C-14D007-BA"))
     CI.update([(0, [])])
-    self.assertIsNone(CI.CS.pscm_limit)
+    self.assertIsNone(ford_state(CI).pscm_limit)
     t = 0
     for limit in (0, 1, 2, 3, 0):
       addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlLim_D_Stat_417": limit, "LatCtlSte_D_Stat_417": 2,
@@ -178,12 +187,12 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
       for _ in range(5):  # no frame for 50 ms: held
         t += 10_000_000
         CI.update([(t, [])])
-        self.assertEqual(CI.CS.pscm_limit, limit)
+        self.assertEqual(ford_state(CI).pscm_limit, limit)
     for car, module in ((CAR.FORD_EXPLORER_MK6, ("P1MC-14D003-AA", "PB5C-14D007-NB")), (CAR.FORD_F_150_MK14, ("ML3V-14D003-BD", "ML34-14D007-EDL"))):
       CI, packer = interface(car, module)
       addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlLim_D_Stat_417": 2})
       CI.update([(10_000_000, [CanData(addr, dat, bus)])])
-      self.assertIsNone(CI.CS.pscm_limit, module)
+      self.assertIsNone(ford_state(CI).pscm_limit, module)
 
   def test_the_explorers_limit_status_ages_out_when_0x417_stops(self):
     """0x417 comes on every change and once a second, so a held status is exact while its frames come; when they stop
@@ -206,18 +215,18 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
       for k in range(100):
         t += 10_000_000
         CI.update([(t, [CanData(addr, dat, bus)] if k == 0 else [])])
-        self.assertEqual(CI.CS.pscm_limit, 2)
+        self.assertEqual(ford_state(CI).pscm_limit, 2)
     for _ in range(200):  # 1.00 to 2.99 s after the last frame: still held
       t += 10_000_000
       CI.update([(t, [])])
-      self.assertEqual(CI.CS.pscm_limit, 2)
+      self.assertEqual(ford_state(CI).pscm_limit, 2)
     for _ in range(300):  # 3 s and more: no status
       t += 10_000_000
       CI.update([(t, [])])
-      self.assertIsNone(CI.CS.pscm_limit)
+      self.assertIsNone(ford_state(CI).pscm_limit)
     t += 10_000_000
     CI.update([(t, [CanData(addr, dat, bus)])])  # the frames come back
-    self.assertEqual(CI.CS.pscm_limit, 2)
+    self.assertEqual(ford_state(CI).pscm_limit, 2)
 
   def test_a_logged_limit_reaches_the_car_state(self):
     """A logged 2021 Explorer drive (tests/data/explorer_0x417_limit.csv): its module reached its limit with openpilot
@@ -315,21 +324,21 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
         CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car))
         packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
         CI.update([(0, [])])
-        self.assertEqual(CI.CS.yaw_rate_meas, 0.0)
+        self.assertEqual(ford_state(CI).yaw_rate_meas, 0.0)
         t = 0
         for deg_s in (10.0, -5.0, 0xFFE * 0.03663 - 75):
           addr, dat, bus = packer.make_can_msg("BrakeSnData_3", 0, {"VehYawComp_W_Actl": deg_s})
           t += 10_000_000
           CI.update([(t, [CanData(addr, dat, bus)])])
           expect = -5.0 if deg_s > 74.9 else deg_s
-          self.assertAlmostEqual(CI.CS.yaw_rate_meas, math.radians(expect), delta=math.radians(0.03663))
+          self.assertAlmostEqual(ford_state(CI).yaw_rate_meas, math.radians(expect), delta=math.radians(0.03663))
         addr, dat, bus = packer.make_can_msg("BrakeSnData_3", 0, {"VehYawComp_W_Actl": 2.0})
         t += 10_000_000
         CI.update([(t, [CanData(addr, dat, bus)])])
         for _ in range(12):
           t += 10_000_000
           CI.update([(t, [])])
-          self.assertAlmostEqual(CI.CS.yaw_rate_meas, math.radians(2.0), delta=math.radians(0.03663))
+          self.assertAlmostEqual(ford_state(CI).yaw_rate_meas, math.radians(2.0), delta=math.radians(0.03663))
 
 
 class TestFordFallbackCarController(unittest.TestCase):  # BluePilot

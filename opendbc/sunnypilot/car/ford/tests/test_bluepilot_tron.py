@@ -13,6 +13,8 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.can_definitions import CanData
+from opendbc.car.ford.carcontroller import CarController
+from opendbc.car.ford.carstate import CarState
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR, DBC, FordSafetyFlags
@@ -59,6 +61,9 @@ class Drive:
     self.CI = CarInterface(self.CP, self.CP_SP)  # as get_car builds it, before the car init hooks
     setup_interfaces(self.CI, self.CP, self.CP_SP, [params or {}])
     self.CI = CarInterface(self.CP, self.CP_SP)
+    CS, CC = self.CI.CS, self.CI.CC
+    assert isinstance(CS, CarState) and isinstance(CC, CarController)  # Ford's own, with BluePilot's fields (narrows for ty)
+    self.CS, self.CC = CS, CC
 
     self.packer = CANPacker(DBC[car][Bus.pt])
     self.safety = libsafety_py.libsafety
@@ -97,6 +102,7 @@ class Drive:
     CC_SP = structs.CarControlSP()
     CC_SP.lateralInputs.pandaLateralAllowed = True
     CC_SP.lateralInputs.pandaCarSafety = panda_car_safety
+    CC_SP.params = [structs.CarControlSP.Param(key="BPLaneChangeBlinkerHold", value=b"1")]  # the blinker hold on (turn_request.py)
     _, sends = self.CI.apply(CC.as_reader(), CC_SP, self.t)
     for addr, dat, bus in sends:
       accepted = bool(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)))
@@ -160,7 +166,7 @@ class TestBluePilotTron(unittest.TestCase):
   def test_row_runs_bluepilot_lateral(self):
     # the 2024-26 F-150's row: full, path angle on its own curve 9 and bound 12 (RL14-ROW)
     drive = self._drive(fw_answers(STRATEGY, DATA_FILE), FIRMWARE)
-    bp = drive.CI.CC.bp
+    bp = drive.CC.bp
     self.assertEqual((bp.match.level, bp.match.reason), (SupportLevel.full, strategy.MATCHED))
     self.assertTrue(bp.active)
     self.assertTrue(bp.path_angle)
@@ -169,41 +175,41 @@ class TestBluePilotTron(unittest.TestCase):
     self.assertEqual(drive.CP_SP.flags & FordLateralFlagsSP.BP_LATERAL_SWITCHED_OFF, 0)
     self._check_frames(drive, path_angle=True)
     self.assertTrue(bp.status().active)
-    self.assertEqual(drive.CI.CS.steering_tx_blocked, 0)
+    self.assertEqual(drive.CS.steering_tx_blocked, 0)
 
   def test_the_explorer_rows_run_bluepilot_lateral(self):
     # the 2025-26 Explorer's rows: curvature, their module's own limit table 8 on bound 13 (no curve)
     for strategy_part, data_file in EXPLORER_ROWS:
       with self.subTest(strategy=strategy_part):
         drive = self._drive(fw_answers(strategy_part, data_file), FIRMWARE, car=CAR_EXPLORER)
-        bp = drive.CI.CC.bp
+        bp = drive.CC.bp
         self.assertEqual((bp.match.level, bp.match.reason), (SupportLevel.curvature, strategy.MATCHED))
         self.assertTrue(bp.active)
         self.assertFalse(bp.path_angle)
         self.assertEqual((bp.match.plan.panda_bound, bp.match.plan.panda_limit), (13, 8))
         self.assertEqual(drive.CP_SP.safetyParam, firmware_bits(13))
-        self.assertFalse(drive.CI.CC.comma_smoothing)
+        self.assertFalse(drive.CC.comma_smoothing)
         self._check_frames(drive)
-        self.assertEqual(drive.CI.CS.steering_tx_blocked, 0)
+        self.assertEqual(drive.CS.steering_tx_blocked, 0)
 
   def test_switched_off_runs_commas_controller(self):
     drive = self._drive(fw_answers(STRATEGY, DATA_FILE), {"disable_BP_lat_UI": "1"})
-    self.assertFalse(drive.CI.CC.bp.active)
+    self.assertFalse(drive.CC.bp.active)
     self.assertEqual(drive.CP_SP.safetyParam, 0)
     self.assertTrue(drive.CP_SP.flags & FordLateralFlagsSP.BP_LATERAL_SWITCHED_OFF)
-    self.assertTrue(drive.CI.CC.comma_smoothing)  # comma's anti_overshoot, as on the 2021-23 F-150
+    self.assertTrue(drive.CC.comma_smoothing)  # comma's anti_overshoot, as on the 2021-23 F-150
     self._check_frames(drive)
 
   def test_firmware_control_off_runs_bluepilots_own_lateral(self):
     """Its default, on the row's own module: BluePilot's own lateral, 16-byte frames, every one accepted."""
     drive = self._drive(fw_answers(STRATEGY, DATA_FILE))
-    bp = drive.CI.CC.bp
+    bp = drive.CC.bp
     self.assertEqual(bp.match.level, SupportLevel.full)  # read and shown, not used
     self.assertFalse(bp.active)
     self.assertIsNotNone(bp.classic)
     self.assertEqual(drive.CP_SP.safetyParam, FordSafetyFlagsSP.BP_LATERAL)
     self._check_frames(drive, reaches_request=False)
-    self.assertEqual(drive.CI.CS.steering_tx_blocked, 0)
+    self.assertEqual(drive.CS.steering_tx_blocked, 0)
 
   def test_no_row_runs_the_fallback(self):
     # another data file, a strategy not in the table, no data file answer, no answer at all: with firmware control on,
@@ -213,12 +219,12 @@ class TestBluePilotTron(unittest.TestCase):
                            (fw_answers(STRATEGY, None), strategy.NO_ANSWER), ([], strategy.NO_ANSWER)):
       with self.subTest(reason=reason, answers=len(car_fw)):
         drive = self._drive(car_fw, FIRMWARE)
-        bp = drive.CI.CC.bp
+        bp = drive.CC.bp
         self.assertEqual((bp.match.level, bp.match.reason), (SupportLevel.fallback, reason))
         self.assertFalse(bp.active)
         self.assertIsNotNone(bp.classic)
         self.assertEqual(drive.CP_SP.safetyParam, FordSafetyFlagsSP.BP_LATERAL)  # BluePilot's own lateral's check
-        self.assertFalse(drive.CI.CC.comma_smoothing)
+        self.assertFalse(drive.CC.comma_smoothing)
         self._check_frames(drive, reaches_request=False)
 
   def test_buttons_stay_8_bytes(self):
@@ -230,7 +236,7 @@ class TestBluePilotTron(unittest.TestCase):
     drive.safety.set_cruise_engaged_prev(True)
     for button in ("cancel", "resume"):
       CC = structs.CarControl(cruiseControl={button: True})
-      drive.CI.CC.frame = 0  # resume is sent every BUTTONS_STEP frames
+      drive.CC.frame = 0  # resume is sent every BUTTONS_STEP frames
       _, sends = drive.CI.apply(CC.as_reader(), structs.CarControlSP(), 0)
       buttons = [(dat, bus) for addr, dat, bus in sends if addr == MSG_Steering_Data_FD1]
       self.assertEqual(sorted(bus for _, bus in buttons), [0, 2])
