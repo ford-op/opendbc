@@ -12,8 +12,50 @@ CarControlSP.params (BPX_LONG_PARAMS), which the host publishes.
 """
 import numpy as np
 
+from opendbc.car import DT_CTRL
+from opendbc.car.carlog import carlog
 from opendbc.car.ford.values import CarControllerParams
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
+
+# The F-150 2021-23 under the core's ACC command (carcontroller.py AccCommand), fork only: braking to the ABS's own clamp
+# (PL34-2D053-CD, executed: -5.0 m/s^2 up to 5 m/s, -4.5 at 10, -4.0 at 15, -3.5 from 20 m/s) instead of comma's -3.5.
+# The panda's floor (safety/modes/ford.h ford_min_accel) is the same line on the highest recent speed in AccBrkTot_A_Rq
+# steps, so the command stays a step and 1 m/s of speed above it
+FORK_ACCEL_MIN = -4.99
+FORK_FLOOR_SPEED_MARGIN = 1.0  # m/s: the panda reads the highest of its recent speed samples
+ACCEL_STEP = 0.0039  # AccBrkTot_A_Rq resolution, m/s^2
+
+
+def fork_brake_floor(v_ego: float) -> float:
+  """The panda's floor at v_ego + the margin, as ford_min_accel computes it, one step above, m/s^2"""
+  below = min(max(20000 - int((v_ego + FORK_FLOOR_SPEED_MARGIN) * 1000), 0), 15000)
+  raw = 4231 - (below * 384) // 15000
+  return max(raw * ACCEL_STEP - 20.0 + ACCEL_STEP, FORK_ACCEL_MIN)
+
+
+class PitchLogExt:
+  """For each hand-back from braking to propulsion, logs openpilot's pitch estimate beside what the truck then does for
+  3 s (the wanted and measured acceleration, aEgo, the gas sent, the speed), as one carlog line. A slope term on the gas
+  after braking would rest on this pitch; one drive's lines show how good it is (the term is not in the build)"""
+  WINDOW_S = 3.0
+  FIELDS = ("pitch", "accel_wanted", "accel_measured", "a_ego", "gas", "v_ego")
+
+  def __init__(self):
+    self.braking_last = False
+    self.samples: list | None = None
+
+  def update(self, CC, CS, braking: bool, gas: float) -> None:
+    if self.samples is not None and (braking or len(self.samples) * DT_CTRL * CarControllerParams.ACC_CONTROL_STEP >= self.WINDOW_S):
+      carlog.info({"event": "ford_lon_handback", "dt": DT_CTRL * CarControllerParams.ACC_CONTROL_STEP, "fields": self.FIELDS,
+                   "samples": self.samples})
+      self.samples = None
+    if self.braking_last and not braking:
+      self.samples = []
+    self.braking_last = braking
+    if self.samples is not None:
+      pitch = round(float(CC.orientationNED[1]), 4) if len(CC.orientationNED) == 3 else None
+      self.samples.append((pitch, round(float(CC.actuators.accel), 3), round(float(CS.acc_feedback["accel"]), 3),
+                           round(float(CS.out.aEgo), 3), round(float(gas), 3), round(float(CS.out.vEgo), 2)))
 
 # setting: BP7's default when the host doesn't publish it
 BPX_LONG_PARAMS = {
@@ -106,9 +148,10 @@ class LongitudinalExt:
         brake_actuate, precharge_actuate = bp_brake_actuate, bp_precharge_actuate
       self.bp_accel_last = bp_accel
 
-    # no brake and gas at the same time
+    # no brake and gas at the same time; pre-charge set and cleared with the brake request, as Ford's camera does
     if brake_actuate:
       gas = CarControllerParams.INACTIVE_GAS
+    precharge_actuate = brake_actuate
 
     # clip to the panda's ACCDATA limits
     accel = float(np.clip(accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
