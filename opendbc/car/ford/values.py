@@ -50,11 +50,13 @@ class FordFlags(IntFlag):
 
   # Static flags
   CANFD = 1
+  ALT_STEER_ANGLE = 4  # BluePilot: no SteeringPinion_Data (sunnypilot/car/ford/carstate_ext.py)
 
 
 class RADAR:
   DELPHI_ESR = 'ford_fusion_2018_adas'
   DELPHI_MRR = 'FORD_CADS'
+  STEER_ASSIST_DATA = 'ford_lincoln_base_pt'  # BluePilot: camera's lead object as radar (sunnypilot/car/ford/bluepilot/radar_ext.py)
 
 
 class Footnote(Enum):
@@ -103,6 +105,7 @@ class FordPlatformConfig(PlatformConfig[FordCarDocs]):
 class FordCANFDPlatformConfig(FordPlatformConfig):
   dbc_dict: DbcDict = field(default_factory=lambda: {
     Bus.pt: 'ford_lincoln_base_pt',
+    Bus.radar: RADAR.STEER_ASSIST_DATA,  # BluePilot
   })
 
   def init(self):
@@ -123,6 +126,11 @@ class CAR(Platforms):
   FORD_BRONCO_SPORT_MK1 = FordPlatformConfig(
     [FordCarDocs("Ford Bronco Sport 2021-24")],
     CarSpecs(wheelbase=2.67, steerRatio=17.7),
+  )
+  FORD_EDGE_MK2 = FordPlatformConfig(  # BluePilot
+    [FordCarDocs("Ford Edge 2019-24")],
+    CarSpecs(steerRatio=15.3, wheelbase=2.824),
+    flags=FordFlags.ALT_STEER_ANGLE,
   )
   FORD_ESCAPE_MK4 = FordPlatformConfig(
     [
@@ -155,7 +163,7 @@ class CAR(Platforms):
     CarSpecs(wheelbase=3.69, steerRatio=17.0),
   )
   FORD_F_150_LIGHTNING_MK1 = FordF150LightningPlatform(
-    [FordCarDocs("Ford F-150 Lightning 2022-23", "Co-Pilot360 Assist 2.0")],
+    [FordCarDocs("Ford F-150 Lightning 2022-25", "Co-Pilot360 Assist 2.0")],  # BluePilot (bp-full): BP7's years
     CarSpecs(wheelbase=3.70, steerRatio=16.9),
   )
   FORD_FOCUS_MK4 = FordPlatformConfig(
@@ -168,6 +176,10 @@ class CAR(Platforms):
       FordCarDocs("Ford Maverick 2023-24", "Co-Pilot360 Assist", hybrid=True),
     ],
     CarSpecs(wheelbase=3.076, steerRatio=17.0),
+  )
+  FORD_MONDEO_MK5 = FordCANFDPlatformConfig(  # BluePilot
+    [FordCarDocs("Ford Mondeo 2014-22", "Adaptive Cruise Control with Lane Centering")],
+    CarSpecs(wheelbase=2.85, steerRatio=14.8),
   )
   FORD_MUSTANG_MACH_E_MK1 = FordCANFDPlatformConfig(
     [FordCarDocs("Ford Mustang Mach-E 2021-24", "All", setup_video="https://www.youtube.com/watch?v=AR4_eTF3b_A")],
@@ -243,6 +255,12 @@ def match_fw_to_car_fuzzy(live_fw_versions: LiveFwVersions, vin: str, offline_fw
     if valid_expected_ecus.issubset(valid_found_ecus):
       candidates.add(candidate)
 
+  # BluePilot: last resort when the firmware told us nothing; stays flagged fuzzy because a VIN
+  # identifies the vehicle, not its ADAS hardware
+  if not candidates:
+    from opendbc.sunnypilot.car.ford.fingerprints_ext import match_vin_to_car
+    candidates = match_vin_to_car(vin)
+
   return candidates
 
 
@@ -300,6 +318,19 @@ FW_QUERY_CONFIG = FwQueryConfig(
       bus=0,
       logging=True,
     ) for block_id, ecus in ASBUILT_BLOCKS],
+    # BluePilot: the steering module's strategy (F188), data file (F10A) and calibration (F124), logged and never
+    # matched. Together they key the module's row in BluePilot's firmware tuning table; "Report Firmware Status" in
+    # BluePilot's vehicle settings sends them for the table's coverage check. F188 is asked again though the first two
+    # requests above ask it: a 2021 F-150 started while the comma was booting answered none of the steering module's
+    # early requests and every later one. +0.1 s a start when the module doesn't answer.
+    *[Request(
+      [StdQueries.TESTER_PRESENT_REQUEST, bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + p16(did)],
+      [StdQueries.TESTER_PRESENT_RESPONSE, bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER + 0x40]) + p16(did)],
+      whitelist_ecus=[Ecu.eps],
+      bus=0,
+      logging=True,
+    ) for did in (0xF188, 0xF10A, 0xF124)],
+    # End BluePilot
   ],
   extra_ecus=[
     (Ecu.engine, 0x7e0, None),        # Powertrain Control Module
@@ -307,6 +338,12 @@ FW_QUERY_CONFIG = FwQueryConfig(
     (Ecu.shiftByWire, 0x732, None),   # Gear Shift Module
     (Ecu.debug, 0x7d0, None),         # Accessory Protocol Interface Module
   ],
+  # BluePilot: the 2025 F-150 Lightning Flash EPS at 0x730 responds to Mazda's UDS query but not
+  # to Ford's auxiliary (bus 0) query, so all Ford-tagged EPS responses arrive with logging=True
+  # and are filtered out of the matching dict. Mark EPS non-essential for MK1 so the missing
+  # Ford-tagged matching-eligible EPS response doesn't block matching. The unique TL38-2D053-AD
+  # (ABS) + RB5T-14D049-AB (radar) FWs still identify MK1 cleanly.
+  non_essential_ecus={Ecu.eps: [CAR.FORD_F_150_LIGHTNING_MK1, CAR.FORD_EXPEDITION_MK4]},
   # Custom fuzzy fingerprinting function using platform and model year hints
   match_fw_to_car_fuzzy=match_fw_to_car_fuzzy,
 )

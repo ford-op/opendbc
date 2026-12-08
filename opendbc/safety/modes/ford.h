@@ -18,6 +18,7 @@
 #define FORD_LateralMotionControl  0x3D3U   // TX by OP, Lateral Control message
 #define FORD_LateralMotionControl2 0x3D6U   // TX by OP, alternate Lateral Control message
 #define FORD_IPMA_Data             0x3D8U   // TX by OP, IPMA and LKAS user interface
+#define FORD_LaneChange_Disp       0x4D6U   // BluePilot: TX by OP, CAN FD cluster lane-change display
 
 // CAN bus numbers.
 #define FORD_MAIN_BUS 0U
@@ -218,7 +219,9 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     // if cancel button is pressed when cruise isn't engaged.
     const bool cancel_violation = GET_BIT(msg, 8U) && !safety.cruise_engaged_prev;   // Signal: CcAslButtnCnclPress (cancel)
     const bool resume_violation = GET_BIT(msg, 25U) && !safety.controls_allowed;     // Signal: CcAsllButtnResPress (resume)
-    bool violation = cancel_violation || resume_violation;
+    // BluePilot (bp-full): ICBM presses Set+/Set-; on ACC that's on but not engaged they engage it, like resume
+    const bool set_violation = (GET_BIT(msg, 27U) || GET_BIT(msg, 28U)) && !safety.controls_allowed;  // Signals: CcAslButtnSetIncPress, CcAslButtnSetDecPress
+    bool violation = cancel_violation || resume_violation || set_violation;
 
     if (violation) {
       tx = false;
@@ -336,11 +339,27 @@ static safety_config ford_init(uint16_t param) {
     {FORD_ACCDATA, 0, 8, .check_relay = true},
     {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
   };
+
+  // BluePilot: the same with the cluster lane-change display (BluePilot's safety-param bit)
+  static const CanMsg FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS[] = {
+    FORD_COMMON_TX_MSGS
+    {FORD_ACCDATA, 0, 8, .check_relay = true},
+    {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
+    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},
+  };
 #endif
 
   static const CanMsg FORD_CANFD_STOCK_TX_MSGS[] = {
     FORD_COMMON_TX_MSGS
     {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
+  };
+
+  // BluePilot: the same with the cluster lane-change display (BluePilot's safety-param bit): the camera's 0x4D6 is
+  // blocked and openpilot sends it. Without the bit the camera's own 0x4D6 reaches the cluster.
+  static const CanMsg FORD_CANFD_STOCK_LANE_CHANGE_TX_MSGS[] = {
+    FORD_COMMON_TX_MSGS
+    {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
+    {FORD_LaneChange_Disp, 0, 8, .check_relay = true},
   };
 
   static const CanMsg FORD_LONG_TX_MSGS[] = {
@@ -349,20 +368,38 @@ static safety_config ford_init(uint16_t param) {
     {FORD_LateralMotionControl, 0, 8, .check_relay = true},
   };
 
+  // BluePilot (bp-full): a CAN Ford running the car's own ACC (alpha longitudinal off): no ACCDATA,
+  // so the camera's ACCDATA is forwarded to the car
+  static const CanMsg FORD_STOCK_TX_MSGS[] = {
+    FORD_COMMON_TX_MSGS
+    {FORD_LateralMotionControl, 0, 8, .check_relay = true},
+  };
+
   const uint16_t FORD_PARAM_CANFD = 2;
   const bool ford_canfd = GET_FLAG(param, FORD_PARAM_CANFD);
 
   safety_config ret;
   if (ford_canfd) {
-    ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_TX_MSGS);
+    const uint16_t FORD_PARAM_BP_LANE_CHANGE_UI = 0x4000U;  // BluePilot
+    const bool bp_lane_change_ui = GET_FLAG(param, FORD_PARAM_BP_LANE_CHANGE_UI);
+    ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_LANE_CHANGE_TX_MSGS)
+                            : BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_STOCK_TX_MSGS);
 #ifdef ALLOW_DEBUG
     const uint16_t FORD_PARAM_LONGITUDINAL = 1;
     if (GET_FLAG(param, FORD_PARAM_LONGITUDINAL)) {
-      ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_TX_MSGS);
+      ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS)
+                              : BUILD_SAFETY_CFG(ford_rx_checks, FORD_CANFD_LONG_TX_MSGS);
     }
 #endif
   } else {
-    ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_LONG_TX_MSGS);
+    // BluePilot (bp-full): BluePilot's own bit, set only when the alpha longitudinal toggle is off;
+    // without it a CAN Ford is upstream's (always the longitudinal TX set)
+    const uint16_t FORD_PARAM_BP_STOCK_LONG = 0x8000U;
+    if (GET_FLAG(param, FORD_PARAM_BP_STOCK_LONG)) {
+      ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_STOCK_TX_MSGS);
+    } else {
+      ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_LONG_TX_MSGS);
+    }
   }
 
   // BluePilot: SP safety param (BP lateral, pinion source); the pinion RX check applies only when it is consumed
