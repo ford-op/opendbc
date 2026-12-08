@@ -6,7 +6,7 @@
     "mach_e": ["K1R", "K1S", "K2S", "K3R", "K3S", "K4S"]
   },
   "pos8_groups": {
-    "f150_electric": ["L", "V", "K", "S", "7", "M"]
+    "f150_electric": ["L", "V", "K", "S", "7", "M", "U"]
   },
   "platforms": {
     "FORD_BRONCO_SPORT_MK1": {
@@ -31,7 +31,7 @@
     },
     "FORD_EXPLORER_MK6": {
       "wmis": ["1FM", "5LM"],
-      "vds": ["5K7", "5K8", "5J7", "SK7", "SK8", "YJ8", "YJ9", "5J9"],
+      "vds": ["5K7", "5K8", "5J7", "SK7", "SK8", "YJ8", "YJ9", "5J9", "5J6"],
       "model_years": ["L", "M", "N", "P", "R"]
     },
     "FORD_EXPEDITION_MK4": {
