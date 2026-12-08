@@ -647,11 +647,12 @@ class TestFordTron(unittest.TestCase):
         assert CP.dashcamOnly == dashcam, (platform, is_release)
         assert CP.safetyConfigs[-1].safetyParam == FordSafetyFlags.CANFD, platform
 
-  def test_picked_tron_platforms_have_no_fingerprints(self):
-    # BluePilot: reached only by choosing them in the vehicle list
+  def test_picked_tron_platforms_have_no_firmware_fingerprints(self):
+    # BluePilot: no firmware fingerprints, so a platform is reached by choosing it in the vehicle list or by its VIN
+    # (vin_rules_v1.json)
     for platform in self.PICKED_TRON_PLATFORMS:
       assert platform not in FW_VERSIONS, platform
-      assert platform not in VIN_PLATFORMS, platform
+      assert platform in VIN_PLATFORMS, platform
 
   def test_not_tron(self):
     for camera_fingerprint in (self.CAMERA_8, {}):
