@@ -13,6 +13,7 @@ from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import LongitudinalE
 from opendbc.sunnypilot.car.ford.bluepilot.icbm import IcbmExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.hud_ext import HudExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.lka_ext import LkaExt  # BluePilot (bp-full)
+from opendbc.sunnypilot.car.ford.bluepilot import turn_request  # BluePilot (bp-full)
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -85,13 +86,18 @@ class CarController(CarControllerBase):
     elif CS.acc_tja_status_stock_values["Tja_D_Stat"] != 0 and (self.frame % CarControllerParams.ACC_UI_STEP) == 0:
       can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.camera, CS.buttons_stock_values, tja_toggle=True))
     can_sends.extend(self.bp_icbm.update(CC_SP, CS, self.packer, self.CAN, self.frame))  # BluePilot (bp-full): ICBM set-speed presses
+    can_sends.extend(CS.bp_mads_main_off.update_controller(CC, CC_SP, CS, self.packer, self.CAN, self.frame))  # BluePilot (bp-full): TRON main ends MADS
 
     # send lka msg at 33Hz
     # BluePilot (bp-full): upstream's where the status isn't read; elsewhere openpilot's own from the frame it starts
     # sending one, ahead of that frame's steering message (lka_ext.py)
     lka_sends = self.bp_lka.update(CC, CS, self.packer, self.CAN, (self.frame % CarControllerParams.LKA_STEP) == 0)
+    # BluePilot (bp-full): on TRON, the turn request holds the blinker through openpilot's lane change (turn_request.py)
+    lka_turn_request = turn_request.turn_request(self.CP, CC, CC_SP)
+    lka_sends = [turn_request.with_turn_request(msg, lka_turn_request) for msg in lka_sends]
     # BluePilot: BluePilot's own lateral (classic) tells the panda in that frame whether angle mode is engaged
-    # (bluepilot_lateral/can/LANE_ASSIST_DATA1.md): angle mode is bit 0 of byte 4
+    # (bluepilot_lateral/can/LANE_ASSIST_DATA1.md). Byte 4 is shared with the turn request: angle mode is bit 0, the
+    # turn request bits 3-4, and each keeps the other's bits
     lka_bits = self.bp.lka_bits() if bp_active else None
     if lka_bits is not None:
       lka_sends = [with_angle_mode_bits(msg, *lka_bits) for msg in lka_sends]
@@ -114,7 +120,7 @@ class CarController(CarControllerBase):
       lat_active = CC.latActive and (not follow_panda or CC_SP.lateralInputs.pandaLateralAllowed)
       # Bronco and some other cars consistently overshoot curv requests
       # Apply some deadzone + smoothing convergence to avoid oscillations
-      if self.CP.carFingerprint in (CAR.FORD_BRONCO_SPORT_MK1, CAR.FORD_F_150_MK14):
+      if self.CP.carFingerprint in (CAR.FORD_BRONCO_SPORT_MK1, CAR.FORD_F_150_MK14, CAR.FORD_F_150_MK14_5):
         self.anti_overshoot_curvature_last = anti_overshoot(actuators.curvature, self.anti_overshoot_curvature_last, CS.out.vEgoRaw)
         apply_curvature = self.anti_overshoot_curvature_last
       else:
@@ -191,7 +197,9 @@ class CarController(CarControllerBase):
 
     ### ui ###
     # BluePilot (bp-full): BP7's cluster display replaces upstream's UI block (sunnypilot/car/ford/bluepilot/hud_ext.py)
-    can_sends.extend(self.bp_hud.update(CC, CC_SP, CS, main_on, steer_alert, fcw_alert, self.packer, self.CAN, self.frame))
+    # the camera's IPMA_Data and ACCDATA_3 are not replaced on TRON platforms
+    if not self.CP.flags & FordFlags.TRON:
+      can_sends.extend(self.bp_hud.update(CC, CC_SP, CS, main_on, steer_alert, fcw_alert, self.packer, self.CAN, self.frame))
 
     new_actuators = actuators.as_builder()
     new_actuators.curvature = self.apply_curvature_last

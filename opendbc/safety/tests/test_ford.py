@@ -23,6 +23,7 @@ MSG_LateralMotionControl2 = 0x3D6  # TX by OP, alternate Lateral Control message
 MSG_IPMA_Data = 0x3D8              # TX by OP, IPMA and LKAS user interface
 FORD_LKA_HOLD_FRAMES = 7           # modes/ford.h: the camera's frames held after openpilot's own Lane_Assist_Data1 or active request
 TIMER_REVOLUTION_US = 2 ** 32      # the panda's 32-bit microsecond clock
+MSG_BodyInfo_3_FD1 = 0x3B3         # RX from GWM, for CAN ignition on 16-byte (2026 F-150) cars
 class Buttons:
   CANCEL = 0
   RESUME = 1
@@ -31,6 +32,7 @@ class Buttons:
 #  * CAN with openpilot longitudinal
 #  * CAN FD with stock longitudinal
 #  * CAN FD with openpilot longitudinal
+#  * CAN FD with stock longitudinal on the 16-byte Fords (TRON: the 2024-26 F-150, the 2025-26 Explorer and Aviator)
 
 class TestFordSafetyBase(common.CarSafetyTest):
   DBC = "ford_lincoln_base_pt"
@@ -754,6 +756,128 @@ class TestFordCANFDStockSafety(TestFordSafetyBase):
     self.assertFalse(self._camera_lka_forwarded())
 
 
+class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
+  # 16-byte frames with the DBC payload in bytes 0-7 (the 2024-26 F-150, the 2025-26 Explorer and Aviator). Of the messages
+  # used here, only Yaw_Data_FD1 and Steering_Data_FD1 are 8 bytes
+  DBC = "ford_lincoln_base_pt_tron_generated"
+  SAFETY_PARAM = FordSafetyFlags.CANFD | FordSafetyFlags.TRON
+
+  # ACCDATA_3 and IPMA_Data stay the camera's
+  TX_MSGS = [
+    [MSG_Steering_Data_FD1, 0], [MSG_Steering_Data_FD1, 2], [MSG_Lane_Assist_Data1, 0], [MSG_LateralMotionControl2, 0],
+  ]
+  RELAY_MALFUNCTION_ADDRS = {0: (MSG_Lane_Assist_Data1, MSG_LateralMotionControl2)}
+
+  # the camera's Lane_Assist_Data1 is forwarded by ford_fwd_hook alone, as on every CAN FD Ford
+  FWD_BLACKLISTED_ADDRS = {2: [MSG_LateralMotionControl2]}
+
+  @staticmethod
+  def _resized(msg, length):
+    return common.make_msg(msg[0].bus, msg[0].addr, dat=bytes(msg[0].data[0:8]).ljust(length, b'\x00'))
+
+  def test_tx_lengths(self):
+    # each message is only allowed at its own length
+    for msg, length in ((self._lat_ctl_msg(False, 0, 0, 0, 0), 16), (self._lkas_command_msg(0), 16),
+                        (self._acc_button_msg(Buttons.TJA_TOGGLE, 0), 8), (self._acc_button_msg(Buttons.TJA_TOGGLE, 2), 8)):
+      for tx_length in (8, 16):
+        self.assertEqual(tx_length == length, self._tx(self._resized(msg, tx_length)), (hex(msg[0].addr), tx_length))
+
+  def test_zero_tail(self):
+    # past the DBC payload, every bit of the 16-byte lane messages must be zero
+    for bit in range(64, 128):
+      for msg in (self._lat_ctl_msg(False, 0, 0, 0, 0), self._lkas_command_msg(0)):
+        msg[0].data[bit // 8] = 1 << (bit % 8)
+        self.assertFalse(self._tx(msg), (hex(msg[0].addr), bit))
+    self.assertTrue(self._tx(self._lat_ctl_msg(False, 0, 0, 0, 0)))
+    # only the frame's own 16 bytes are read: the packet buffer past them is not the frame's
+    for msg in (self._lat_ctl_msg(False, 0, 0, 0, 0), self._lkas_command_msg(0)):
+      msg[0].data[16] = 0xFF
+      self.assertTrue(self._tx(msg), hex(msg[0].addr))
+
+  def test_lka_turn_request(self):
+    # BluePilot: the turn request (bits 36..35) holds the blinker through openpilot's lane change, as BlueCruise's camera
+    # does; only the LKA action is checked, with or without controls allowed
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      for request in range(4):
+        msg = self._lkas_command_msg(0)
+        msg[0].data[4] |= request << 3
+        self.assertTrue(self._tx(msg), (controls_allowed, request))
+      msg = self._lkas_command_msg(1)
+      msg[0].data[4] |= 1 << 3
+      self.assertFalse(self._tx(msg), controls_allowed)
+
+  def test_tail_refused_frame_is_not_the_last_frame_sent(self):
+    # BluePilot: a steering frame refused for its tail never went out, so the next one is checked against the last
+    # that did: two frames a jerk step apart pass, and the second is refused when the first was
+    speed = 20.
+    first = self._get_max_curvature_delta_can(speed) - 5
+    for bad_tail in (False, True):
+      self._reset_safety_hooks()
+      self.safety.set_controls_allowed(True)
+      self._reset_curvature_measurement(0, speed)
+      msg = self._lat_ctl_msg(True, 0, 0, first / self.DEG_TO_CAN, 0)
+      if bad_tail:
+        msg[0].data[15] = 1
+      self.assertEqual(not bad_tail, self._tx(msg))
+      self.assertEqual(not bad_tail, self._tx(self._lat_ctl_msg(True, 0, 0, 2 * first / self.DEG_TO_CAN, 0)))
+
+  def test_stock_msgs_not_sent(self):
+    # never the camera's ACC and UI messages, at either length or with the longitudinal flag
+    accdata = self.packer.make_can_msg_safety("ACCDATA", 0, {"AccPrpl_A_Rq": -5.0, "AccPrpl_A_Pred": -5.0, "AccBrkTot_A_Rq": 0.0})
+    for param in (self.SAFETY_PARAM, self.SAFETY_PARAM | FordSafetyFlags.LONG_CONTROL):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
+      for msg in (accdata, common.make_msg(0, MSG_ACCDATA_3), common.make_msg(0, MSG_IPMA_Data)):
+        for length in (8, 16):
+          self.assertFalse(self._tx(self._resized(msg, length)), (param, hex(msg[0].addr), length))
+
+  def test_16_byte_frames_refused_without_the_parameter(self):
+    # BluePilot: without TRON (and on a CAN Ford) the mode's tables are 8 bytes: every 16-byte frame is refused, with a zero tail too
+    msgs = (self._lat_ctl_msg(False, 0, 0, 0, 0), self._lkas_command_msg(0), self._acc_button_msg(Buttons.TJA_TOGGLE, 0),
+            self._acc_button_msg(Buttons.TJA_TOGGLE, 2))
+    for param in (FordSafetyFlags.CANFD, FordSafetyFlags.CANFD | FordSafetyFlags.LONG_CONTROL, 0, FORD_SAFETY_BP_STOCK_LONG):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
+      self.safety.set_controls_allowed(True)
+      for msg in msgs:
+        self.assertFalse(self._tx(self._resized(msg, 16)), (param, hex(msg[0].addr)))
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+
+  def test_rx_lengths(self):
+    # the RX checks only see a message at its own length
+    msgs = (self._speed_msg(0), self._speed_msg_2(0), self._yaw_rate_msg(0, 0), self._yaw_rate_comp_msg(0, 0),
+            self._user_brake_msg(False), self._user_gas_msg(0), self._vehicle_moving_msg(0),
+            self._acc_button_msg(Buttons.CANCEL, 0), self._lc_status_msg(1))
+    for wrong in (None, *msgs):
+      self._reset_safety_hooks()
+      for msg in msgs:
+        self._rx(self._resized(msg, 8 if msg[0].data_len_code > 8 else 16) if msg is wrong else msg)
+      self.assertEqual(wrong is None, self.safety.safety_config_valid(), wrong and hex(wrong[0].addr))
+
+  def test_mads_lateral_without_cruise(self):
+    # MADS: the TJA button or ACC main allows the 16-byte lane messages with cruise off, and only when MADS is enabled
+    for enable_mads in (True, False):
+      for engage_msg in (self._acc_button_msg(Buttons.TJA_TOGGLE, 0),
+                         self.packer.make_can_msg_safety("EngBrakeData", 0, {"BpedDrvAppl_D_Actl": 1, "CcStat_D_Actl": 3})):
+        with self.subTest(enable_mads=enable_mads, engage_msg=hex(engage_msg[0].addr)):
+          self._reset_safety_hooks()
+          self.safety.set_mads_button_press(-1)
+          self.safety.set_acc_main_on(False)
+          self.safety.set_mads_params(enable_mads, False, False)
+          self.assertFalse(self._tx(self._lat_ctl_msg(True, 0, 0, 0, 0)))
+
+          self._rx(engage_msg)
+          self.assertFalse(self.safety.get_controls_allowed())
+          self.assertEqual(enable_mads, self.safety.get_controls_allowed_lateral())
+          self.assertEqual(enable_mads, self._tx(self._lat_ctl_msg(True, 0, 0, 0, 0)))
+          self.assertTrue(self._tx(self._lkas_command_msg(0)))
+
+          # the lengths and the zero tail hold in MADS too
+          self.assertFalse(self._tx(self._resized(self._lat_ctl_msg(True, 0, 0, 0, 0), 8)))
+          msg = self._lat_ctl_msg(True, 0, 0, 0, 0)
+          msg[0].data[8] = 1
+          self.assertFalse(self._tx(msg))
+
+
 class TestFordLongitudinalSafetyBase(TestFordSafetyBase):
   MAX_ACCEL = 2.0  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
@@ -869,6 +993,36 @@ class TestFordCANStatus417LongitudinalSafety(TestFordLongitudinalSafety):
 
   def _ignore_frequency_check_msgs(self):
     return [self._lc_status_msg(1)]  # 1 Hz and on every change: comma's minimum rate is not asked of it
+
+
+# BodyInfo_3_FD1->Ignition_Status: 0=Unknown, 1=Off, 2=Accessory, 4=Run, 8=Start, 15=Invalid
+class TestFordIgnition(common.SafetyTestBase):
+  SAFETY_MODEL = None
+
+  def _ign_msg(self, ignition_status, bus=0, length=16):
+    # 2026 F-150 frames are 16 bytes, with the DBC payload in bytes 0-7
+    dat = bytearray(length)
+    dat[0] = ignition_status << 4
+    return common.make_msg(bus, MSG_BodyInfo_3_FD1, dat=bytes(dat))
+
+  def test_ignition_on(self):
+    for ignition_status in (4, 8):
+      self.safety.init_tests()
+      self.safety.ignition_can_hook(self._ign_msg(ignition_status))
+      self.assertTrue(self.safety.get_ignition_can())
+
+  def test_ignition_off(self):
+    for ignition_status in (0, 1, 2, 15):
+      self.safety.ignition_can_hook(self._ign_msg(4))
+      self.assertTrue(self.safety.get_ignition_can())
+      self.safety.ignition_can_hook(self._ign_msg(ignition_status))
+      self.assertFalse(self.safety.get_ignition_can())
+
+  def test_ignition_ignored(self):
+    # only the 16-byte frame on the car's bus: 8-byte Fords have the harness ignition line, and other makes use 0x3B3 at 8 bytes
+    for bus, length in ((0, 8), (1, 16), (2, 16)):
+      self.safety.ignition_can_hook(self._ign_msg(4, bus, length))
+      self.assertFalse(self.safety.get_ignition_can())
 
 
 if __name__ == "__main__":

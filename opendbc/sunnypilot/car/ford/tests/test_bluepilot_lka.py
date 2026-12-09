@@ -15,6 +15,7 @@ from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
 from opendbc.bluepilot_lateral.tests.sim import STEER_ADDRS, Sim, inactive_frame
 from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import FORD_SAFETY_BP_STATUS_417
+from opendbc.sunnypilot.car.ford.bluepilot.mads_main_off import MadsMainOffExt
 
 LKA = 0x3CA
 F150 = (CAR.FORD_F_150_MK14, ("ML3V-14D003-BD", "ML34-14D007-EDL"))   # CAN FD: the status on 0x3CC
@@ -43,6 +44,7 @@ def lane_assist(cc, dbc, lat_active, lc_state, camera=None, frames=3):
     lkas_status_stock_values = {s: 0 for s in stub["IPMA_Data"].sigs}
     lka_stock_values = cam
     pscm_lc_state = lc_state
+    bp_mads_main_off = MadsMainOffExt(structs.CarParams())  # not TRON: sends nothing
     # the yaw the fallback's band is measured on (YAW-FORM-A's CarState fields): none, at the car's speed
     yaw_rate_meas = 0.0
     yaw_rate_meas_speeds = (25.,)

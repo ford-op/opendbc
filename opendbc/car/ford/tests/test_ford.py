@@ -1,13 +1,19 @@
 import random
 import unittest
 
-from opendbc.car.structs import CarParams
+from opendbc.can.dbc import DBC as CANDBC
+from opendbc.car import DT_CTRL, Bus, gen_empty_fingerprint
+from opendbc.car.structs import CarControl, CarControlSP, CarParams
 from opendbc.car.fw_versions import build_fw_dict
 from opendbc.car.ford.carstate import CarState
+from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.interface import CarInterface
-from opendbc.car.ford.values import CAR, FW_QUERY_CONFIG, FW_PATTERN, get_platform_codes, match_fw_to_car_fuzzy
+from opendbc.car.ford.values import CAR, DBC, FW_QUERY_CONFIG, FW_PATTERN, FordFlags, FordSafetyFlags, get_platform_codes, match_fw_to_car_fuzzy
 from opendbc.car.ford.fingerprints import FW_VERSIONS
+from opendbc.sunnypilot.car.ford.fingerprints_ext import VIN_PLATFORMS
+from opendbc.safety.tests.libsafety import libsafety_py
 from opendbc.testing import fuzzy_test, parameterized
+from opendbc.sunnypilot.car.ford.bluepilot.mads_main_off import MadsMainOffExt
 
 
 def ford_state(CI: CarInterface) -> CarState:
@@ -295,6 +301,7 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
       lkas_status_stock_values = {s: 0 for s in stub['IPMA_Data'].sigs}
       lka_stock_values = {s: 0 for s in stub['Lane_Assist_Data1'].sigs}
       pscm_lc_state = None
+      bp_mads_main_off = MadsMainOffExt(structs.CarParams())  # not TRON: sends nothing
     CC = structs.CarControl(latActive=True, enabled=True, actuators=structs.CarControl.Actuators(curvature=request))
     sent = []
     for frame in range(100):  # 1 s
@@ -468,3 +475,152 @@ class TestFordFW(unittest.TestCase):
     live_fw[(0x760, None)] = {b"M1MC-2D053-XX\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"}
     candidates = match_fw_to_car_fuzzy(live_fw, '', {expected_fingerprint: offline_fw})
     assert len(candidates) == 0, "Should not match new model year hint"
+
+
+class TestFordDBC(unittest.TestCase):
+  def test_tron_dbc(self):
+    # Same messages and signals as the base DBC, checksums and counters included. Only the sizes differ
+    base = CANDBC(DBC[CAR.FORD_F_150_MK14][Bus.pt])
+    tron = CANDBC(DBC[CAR.FORD_F_150_MK14_5][Bus.pt])
+    assert base.msgs.keys() == tron.msgs.keys()
+    for addr, msg in base.msgs.items():
+      assert tron.msgs[addr].sigs == msg.sigs, f"Signals differ for {msg.name}"
+      assert tron.msgs[addr].size in (msg.size, 16)
+
+    for name in ("LateralMotionControl2", "Lane_Assist_Data1"):
+      assert tron.name_to_msg[name].size == 16
+
+
+class TestFordTron(unittest.TestCase):
+  # LateralMotionControl2 and ACCDATA on the camera bus: 16 bytes on the 2024-26 F-150 and the 2025-26 Explorer, 8 bytes on the 2021-23 F-150
+  CAMERA_16 = {0x3d6: 16, 0x186: 16}
+  CAMERA_8 = {0x3d6: 8, 0x186: 8}
+
+  @staticmethod
+  def _get_params(platform, camera_fingerprint, alpha_long=False, is_release=False):
+    fingerprint = gen_empty_fingerprint()
+    fingerprint[CanBus(fingerprint=fingerprint).camera] = camera_fingerprint
+    return CarInterface.get_params(platform, fingerprint, [], alpha_long, is_release, docs=False)
+
+  @classmethod
+  def _get_interface(cls, platform, camera_fingerprint):
+    CP = cls._get_params(platform, camera_fingerprint)
+    return CarInterface(CP, CarInterface.get_params_sp(CP, platform, gen_empty_fingerprint(), [], False, False, docs=False))
+
+  # BluePilot: the two with FW fingerprints, then the ones chosen in the vehicle list only
+  FINGERPRINTED_TRON_PLATFORMS = (CAR.FORD_F_150_MK14_5, CAR.FORD_EXPLORER_MK6_5)
+  PICKED_TRON_PLATFORMS = (CAR.FORD_BRONCO_SPORT_MK1_5, CAR.FORD_EXPEDITION_MK5_5, CAR.FORD_F_SUPER_DUTY_MK5, CAR.FORD_MAVERICK_MK1_5,
+                           CAR.FORD_MUSTANG_MK7, CAR.FORD_MUSTANG_MACH_E_MK1_5, CAR.FORD_TRANSIT_MK4_5)
+  TRON_PLATFORMS = FINGERPRINTED_TRON_PLATFORMS + PICKED_TRON_PLATFORMS
+  # BluePilot: every CAN FD platform that is not a 16-byte one, as main has them
+  OTHER_CANFD_PLATFORMS = (CAR.FORD_ESCAPE_MK4_5, CAR.FORD_EXPEDITION_MK4, CAR.FORD_F_150_LIGHTNING_MK1, CAR.FORD_F_150_MK14,
+                           CAR.FORD_MONDEO_MK5, CAR.FORD_MUSTANG_MACH_E_MK1, CAR.FORD_RANGER_MK2)
+
+  def test_tron(self):
+    for platform in self.TRON_PLATFORMS:
+      for alpha_long in (False, True):
+        CP = self._get_params(platform, self.CAMERA_16, alpha_long=alpha_long)
+        assert CP.safetyConfigs[-1].safetyParam == FordSafetyFlags.CANFD | FordSafetyFlags.TRON, platform
+        assert not CP.dashcamOnly
+        assert not CP.openpilotLongitudinalControl
+        assert not CP.alphaLongitudinalAvailable
+
+      assert self._get_params(platform, self.CAMERA_16, is_release=True).dashcamOnly
+
+  def test_the_16_byte_platforms(self):
+    # the platforms with FordFlags.TRON, both CAN FD on the 16-byte DBC
+    tron = {c for c in CAR if c.config.flags & FordFlags.TRON}
+    assert tron == set(self.TRON_PLATFORMS)
+    canfd = {c for c in CAR if c.config.flags & FordFlags.CANFD}
+    assert canfd == tron | set(self.OTHER_CANFD_PLATFORMS)
+    for platform in tron:
+      assert DBC[platform] == {Bus.pt: 'ford_lincoln_base_pt_tron_generated'}, platform
+
+  def test_other_canfd_platforms_as_main(self):
+    # BluePilot: the change reaches no other platform: with a 16-byte camera dashcam only ("SecOC is unsupported"), with
+    # an 8-byte camera steered, parameter CANFD either way (equal to main on all 21 cells of the earlier executed
+    # blast radius: 7 platforms, the two logged 16-byte cameras and the 2025 one set to 8)
+    for platform in self.OTHER_CANFD_PLATFORMS:
+      for camera_fingerprint, dashcam in ((self.CAMERA_16, True), ({0x3d6: 16, 0x186: 8}, True), ({0x3d6: 8, 0x186: 16}, True),
+                                          (self.CAMERA_8, False)):
+        CP = self._get_params(platform, camera_fingerprint)
+        assert (CP.dashcamOnly, CP.safetyConfigs[-1].safetyParam) == (dashcam, FordSafetyFlags.CANFD), (platform, camera_fingerprint)
+
+  def test_tron_dashcam_on_mismatch(self):
+    # the platform and the camera's message lengths must agree
+    for platform, camera_fingerprint in ((CAR.FORD_F_150_MK14_5, self.CAMERA_8), (CAR.FORD_F_150_MK14_5, {}),
+                                         (CAR.FORD_EXPLORER_MK6_5, self.CAMERA_8), (CAR.FORD_EXPLORER_MK6_5, {}),
+                                         (CAR.FORD_EXPLORER_MK6_5, {0x3d6: 12, 0x186: 16}),
+                                         (CAR.FORD_F_150_MK14, self.CAMERA_16),
+                                         *((p, c) for p in self.PICKED_TRON_PLATFORMS for c in (self.CAMERA_8, {}))):
+      CP = self._get_params(platform, camera_fingerprint)
+      assert CP.dashcamOnly, (platform, camera_fingerprint)
+      assert CP.safetyConfigs[-1].safetyParam == FordSafetyFlags.CANFD
+
+  def test_tron_docs(self):
+    # BluePilot: the docs and the vehicle list (docs=True, an empty fingerprint) describe a 16-byte platform as
+    # steered, so the vehicle list has it; the docs' release build stays dashcam only, as every 16-byte platform there
+    for platform in self.TRON_PLATFORMS:
+      for is_release, dashcam in ((False, False), (True, True)):
+        CP = CarInterface.get_params(platform, gen_empty_fingerprint(), [], True, is_release, docs=True)
+        assert CP.dashcamOnly == dashcam, (platform, is_release)
+        assert CP.safetyConfigs[-1].safetyParam == FordSafetyFlags.CANFD, platform
+
+  def test_picked_tron_platforms_have_no_fingerprints(self):
+    # BluePilot: reached only by choosing them in the vehicle list
+    for platform in self.PICKED_TRON_PLATFORMS:
+      assert platform not in FW_VERSIONS, platform
+      assert platform not in VIN_PLATFORMS, platform
+
+  def test_not_tron(self):
+    for camera_fingerprint in (self.CAMERA_8, {}):
+      CP = self._get_params(CAR.FORD_F_150_MK14, camera_fingerprint)
+      assert not CP.dashcamOnly
+      assert CP.safetyConfigs[-1].safetyParam == FordSafetyFlags.CANFD
+      assert CP.alphaLongitudinalAvailable
+    # BluePilot: the alpha toggle decides on every Ford but this truck (sunnypilot/car/ford/bluepilot/interfaces_ext.py)
+    for platform, camera_fingerprint in ((CAR.FORD_F_150_MK14, self.CAMERA_8), (CAR.FORD_EXPLORER_MK6, {})):
+      for alpha_long in (False, True):
+        CP = self._get_params(platform, camera_fingerprint, alpha_long=alpha_long)
+        assert CP.alphaLongitudinalAvailable
+        assert CP.openpilotLongitudinalControl == alpha_long
+        assert bool(CP.safetyConfigs[-1].safetyParam & FordSafetyFlags.LONG_CONTROL) == alpha_long
+
+  def test_car_controller(self):
+    # Same messages as an 8-byte CAN FD platform with the lane messages zero padded to 16 bytes, except the camera's
+    # ACCDATA_3 and IPMA_Data, which are not replaced. All of it is allowed by safety. The Explorer against the Mach-E:
+    # neither has comma's smoothing
+    for platform, reference in ((CAR.FORD_F_150_MK14_5, CAR.FORD_F_150_MK14), (CAR.FORD_EXPLORER_MK6_5, CAR.FORD_MUSTANG_MACH_E_MK1)):
+      with self.subTest(platform=platform):
+        self._check_car_controller(platform, reference)
+
+  def _check_car_controller(self, platform, reference):
+    CI = self._get_interface(platform, self.CAMERA_16)
+    CI_canfd = self._get_interface(reference, self.CAMERA_8)
+    safety = libsafety_py.libsafety
+    safety.set_safety_hooks(CI.CP.safetyConfigs[-1].safetyModel.raw, CI.CP.safetyConfigs[-1].safetyParam)
+    safety.init_tests()
+    safety.set_controls_allowed(True)
+    safety.set_cruise_engaged_prev(True)
+
+    addrs_sent, addrs_sent_canfd = set(), set()
+    now_nanos = 0
+    CC_SP = CarControlSP()
+    for kwargs in ({}, {"latActive": True}, {"cruiseControl": {"cancel": True}}, {"cruiseControl": {"resume": True}}):
+      CC = CarControl(**kwargs).as_reader()
+      for _ in range(200):
+        CI.update([])
+        CI_canfd.update([])
+        _, sendcan = CI.apply(CC, CC_SP, now_nanos)
+        _, sendcan_canfd = CI_canfd.apply(CC, CC_SP, now_nanos)
+        assert sendcan == [(addr, dat.ljust(16 if addr in (0x3ca, 0x3d6) else 8, b'\x00'), bus)
+                           for addr, dat, bus in sendcan_canfd if addr not in (0x18a, 0x3d8)]
+        addrs_sent_canfd.update(addr for addr, _, _ in sendcan_canfd)
+
+        safety.set_timer(now_nanos // 1000)
+        for addr, dat, bus in sendcan:
+          assert safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (hex(addr), dat, bus)
+          addrs_sent.add(addr)
+        now_nanos += int(DT_CTRL * 1e9)
+    assert addrs_sent == {0x83, 0x3ca, 0x3d6}
+    assert addrs_sent_canfd == addrs_sent | {0x18a, 0x3d8}

@@ -306,6 +306,14 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
 
   bool tx = true;
 
+  // the 16-byte Fords (TRON: the 2024-26 F-150, the 2025-26 Explorer and Aviator): the 16-byte lane messages carry the DBC
+  // payload in bytes 0-7, and what the host sends must have the rest zero (the camera's own frames need not). Checked
+  // before the stateful steering checks and the camera hold
+  const bool tail_violation = (GET_LEN(msg) == 16U) && (GET_BYTES_64_LE(msg, 8, 8) != 0U);
+  if (tail_violation) {
+    tx = false;
+  }
+
   // Safety check for ACCDATA accel and brake requests
   if (msg->addr == FORD_ACCDATA) {
     // Signal: AccPrpl_A_Rq
@@ -402,7 +410,8 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   }
 
   // Safety check for LateralMotionControl2 action
-  if (msg->addr == FORD_LateralMotionControl2) {
+  // BluePilot: a frame refused for its tail never goes out, so the steering checks don't take it as the last frame sent
+  if ((msg->addr == FORD_LateralMotionControl2) && !tail_violation) {
     // Signal: LatCtl_D2_Rq
     bool steer_control_enabled = ((msg->data[0] >> 4) & 0x7U) != 0U;
     uint32_t raw_curvature = GET_BYTES_BE(msg, 2, 2) >> 5;
@@ -477,7 +486,7 @@ static safety_config ford_init(uint16_t param) {
   };
 
   // BluePilot's own lateral: enforced only while its pinion angle_meas source is on (ford_bp_init), beside each of the
-  // above
+  // above. Never on a 16-byte Ford (no pinion geometry for them, classic/values.py)
   // StePinAn_No_Cs matches no Ford checksum pattern on real frames: integrity via counter (0-15) + quality flag + 100 Hz
   #define FORD_PINION_RX_CHECK \
     {.msg = {{FORD_SteeringPinion_Data, 0, 8, 100U, .max_counter = 15U, .ignore_checksum = true}, { 0 }, { 0 }}},
@@ -516,6 +525,31 @@ static safety_config ford_init(uint16_t param) {
     {FORD_ACCDATA, 0, 8, .check_relay = true},
     {FORD_LateralMotionControl2, 0, 8, .check_relay = true},
     {FORD_LaneChange_Disp, 0, 8, .check_relay = true},
+  };
+
+  // the 16-byte Fords (TRON): these are 16 bytes with the DBC payload in bytes 0-7, only Yaw_Data_FD1 and Steering_Data_FD1
+  // are still 8 bytes (each length in the steering modules' CAN-interface records, RL14-14D003-AC, V1MC-14D003-AA and
+  // R1MC-14D003-AH, and the 2025 Explorer's ABS R1MC-2D053-AS; on both logged 2024+ F-150s). BrakeSnData_3 as the common
+  // checks have it, and the module's lane-centering status as ford_canfd_rx_checks has it, both at 16
+  static const RxCheck ford_tron_rx_checks[] = {
+    {.msg = {{FORD_BrakeSysFeatures, 0, 16, 50U, .max_counter = 15U}, { 0 }, { 0 }}},
+    {.msg = {{FORD_EngVehicleSpThrottle2, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}},
+    {.msg = {{FORD_BrakeSnData_3, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_EngBrakeData, 0, 16, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_EngVehicleSpThrottle, 0, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_DesiredTorqBrk, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_Steering_Data_FD1, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 16, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+  };
+
+  // the lane messages are 16 bytes too, ACCDATA_3 and IPMA_Data stay the camera's; the camera's Lane_Assist_Data1 is
+  // forwarded by ford_fwd_hook alone, as on every Ford
+  static const CanMsg FORD_TRON_TX_MSGS[] = {
+    {FORD_Steering_Data_FD1, 0, 8, .check_relay = false},
+    {FORD_Steering_Data_FD1, 2, 8, .check_relay = false},
+    {FORD_Lane_Assist_Data1, 0, 16, .check_relay = true, .disable_static_blocking = true},
+    {FORD_LateralMotionControl2, 0, 16, .check_relay = true},
   };
 #endif
 
@@ -566,6 +600,10 @@ static safety_config ford_init(uint16_t param) {
       ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS)
                               : BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_TX_MSGS);
     }
+    const uint16_t FORD_PARAM_TRON = 4;
+    if (GET_FLAG(param, FORD_PARAM_TRON)) {
+      ret = BUILD_SAFETY_CFG(ford_tron_rx_checks, FORD_TRON_TX_MSGS);
+    }
 #endif
   } else {
     // BluePilot (bp-full): BluePilot's own bit, set only when the alpha longitudinal toggle is off;
@@ -584,8 +622,13 @@ static safety_config ford_init(uint16_t param) {
   }
 
   // BluePilot: its startup bits (which check runs; BluePilot's own lateral's pinion source): the pinion RX check applies
-  // only when it is consumed
-  if (ford_bp_init(safety_setup.current_safety_param_sp)) {
+  // only when it is consumed. The 16-byte Fords have no pinion geometry (classic/values.py), and their RX checks no 8-byte
+  // pinion message: the pinion bits (0-4) are dropped there, so their curvature is always measured on the yaw rate
+  const uint16_t FORD_PARAM_SIXTEEN_BYTE = 4;
+  const uint16_t FORD_PARAM_SP_BPC_NO_PINION = 0xFFE0U;  // every bit but the pinion bits, 0-4
+  const uint16_t param_sp = GET_FLAG(param, FORD_PARAM_SIXTEEN_BYTE) ? (safety_setup.current_safety_param_sp & FORD_PARAM_SP_BPC_NO_PINION)
+                                                                     : safety_setup.current_safety_param_sp;
+  if (ford_bp_init(param_sp)) {
     if (ford_canfd) {
       SET_RX_CHECKS(ford_canfd_pinion_rx_checks, ret);
     } else if (ford_status_417) {
