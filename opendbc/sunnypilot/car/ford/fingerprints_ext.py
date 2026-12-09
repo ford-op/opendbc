@@ -136,15 +136,12 @@ FW_VERSIONS_EXT = {
   },
 }
 
-# VIN rules live in vin_rules_v1.json (revision = an integer that rises with every edit). The copy next to this file is
-# the baseline; the copy used at runtime is VIN_RULES_DIR / vin_rules_v1.json, next to the downloaded models. A newer
-# copy there (the daily download) is used as is. A missing, invalid or older one is replaced by the baseline, so a
-# newer build always brings its rules along. If that directory can't be written (a PC), the baseline is read in place.
-#
-# Tables sourced from https://github.com/commaai/openpilot/issues/31052 and NHTSA vPIC. Per platform: wmis = VIN
-# positions 1-3, vds = codes matched anywhere in positions 4-7 since Ford's offset varies by model, model_years =
-# position 10 (I, O, Q, U, Z are skipped by the standard), and optional pos8_in / pos8_not_in on the powertrain letter
-# (F-150 and Lightning share WMI and body codes; L/V = electric). A platform not listed stays out of VIN matching.
+# vin_rules_v1.json: "_v1" is the schema version (a new file name only for a schema change); "revision" inside rises with
+# each rules edit. The copy in VIN_RULES_DIR (downloaded) is used unless it is missing, invalid or older than the baseline
+# beside this file, which then replaces it. Where the directory can't be written (a PC), the baseline is read in place.
+# Fields: wmis = VIN positions 1-3, vds = codes anywhere in positions 4-7, model_years = position 10, pos8_in / pos8_not_in =
+# the powertrain letter (F-150 vs Lightning). Sources: commaai/openpilot#31052 and NHTSA vPIC; the 2024-25 Lightning series
+# and powertrain codes are a best-known mapping, not checked against Ford Pro's VIN guide.
 VIN_RULES_NAME = 'vin_rules_v1.json'
 VIN_RULES_BUNDLED = Path(__file__).with_name(VIN_RULES_NAME)
 VIN_RULES_DIR = Path(os.getenv('BP_VIN_RULES_DIR', '/data/media/0/vin_rules'))
@@ -162,7 +159,7 @@ def _codes(entries: list[str], groups: dict[str, list[str]], fmt: str) -> frozen
 
 
 def parse_vin_rules(data: dict) -> tuple[int, Rules]:
-  """Validate a rules file; raises on any malformed content. Platforms this build doesn't know are skipped, so a newer file stays usable."""
+  """Raises on malformed content; platforms this build doesn't know are skipped."""
   if data['schema'] != 1 or not isinstance(data['revision'], int):
     raise ValueError(f"unsupported schema {data['schema']} or revision")
   groups = {**data.get('vds_groups', {}), **data.get('pos8_groups', {})}
@@ -187,7 +184,7 @@ def load_vin_rules(directory: Path = VIN_RULES_DIR) -> Rules:
   current = _read(runtime)
   if baseline is not None and (current is None or current[0] < baseline[0]):
     try:
-      directory.mkdir(exist_ok=True)  # never the parents: /data/media/0 exists on a device only
+      directory.mkdir(exist_ok=True)  # not the parents: /data/media/0 exists on a device only
       tmp = runtime.with_name(f'{VIN_RULES_NAME}.{os.getpid()}.tmp')
       tmp.write_bytes(VIN_RULES_BUNDLED.read_bytes())
       os.replace(tmp, runtime)
@@ -212,5 +209,5 @@ def match_vin_to_car(vin: str) -> set[str]:
     return set()
 
   wmi = Vin(vin).wmi
-  vds, pos8, model_year = vin[3:7], vin[7], vin[9]  # positions 4-7: line, series, body; 8: powertrain; 10: year
+  vds, pos8, model_year = vin[3:7], vin[7], vin[9]
   return {platform for platform, rule in VIN_PLATFORMS.items() if _matches(rule, wmi, vds, pos8, model_year)}
