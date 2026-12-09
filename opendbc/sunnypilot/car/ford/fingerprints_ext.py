@@ -136,19 +136,22 @@ FW_VERSIONS_EXT = {
   },
 }
 
-# VIN rules live in vin_rules_v1.json: the copy next to this file is the offline baseline, and a copy downloaded by
-# updated (same name, in VIN_RULES_DIR) replaces it at the next boot when it validates. VIN position 10 holds the
-# model year letter; I, O, Q, U, Z are skipped by the standard.
+# VIN rules live in vin_rules_v1.json (revision = an integer that rises with every edit). The copy next to this file is
+# the baseline; the copy used at runtime is VIN_RULES_DIR / vin_rules_v1.json, next to the downloaded models. A newer
+# copy there (the daily download) is used as is. A missing, invalid or older one is replaced by the baseline, so a
+# newer build always brings its rules along. If that directory can't be written (a PC), the baseline is read in place.
 #
 # Tables sourced from https://github.com/commaai/openpilot/issues/31052 and NHTSA vPIC. Per platform: wmis = VIN
 # positions 1-3, vds = codes matched anywhere in positions 4-7 since Ford's offset varies by model, model_years =
-# position 10, and optional pos8_in / pos8_not_in on the powertrain letter (F-150 and Lightning share WMI and body
-# codes; L/V = electric). A platform not listed stays out of VIN matching.
+# position 10 (I, O, Q, U, Z are skipped by the standard), and optional pos8_in / pos8_not_in on the powertrain letter
+# (F-150 and Lightning share WMI and body codes; L/V = electric). A platform not listed stays out of VIN matching.
 VIN_RULES_NAME = 'vin_rules_v1.json'
 VIN_RULES_BUNDLED = Path(__file__).with_name(VIN_RULES_NAME)
-VIN_RULES_DIR = Path(os.getenv('BP_VIN_RULES_DIR', '/data/vin_rules'))
+VIN_RULES_DIR = Path(os.getenv('BP_VIN_RULES_DIR', '/data/media/0/vin_rules'))
 
 _CODE_FORMATS = {'wmis': r'[A-Z0-9]{3}', 'vds': r'[A-Z0-9]{3}', 'model_years': r'[A-Z0-9]', 'pos8_in': r'[A-Z0-9]', 'pos8_not_in': r'[A-Z0-9]'}
+
+Rules = dict[str, dict[str, frozenset[str]]]
 
 
 def _codes(entries: list[str], groups: dict[str, list[str]], fmt: str) -> frozenset[str]:
@@ -158,25 +161,40 @@ def _codes(entries: list[str], groups: dict[str, list[str]], fmt: str) -> frozen
   return frozenset(codes)
 
 
-def parse_vin_rules(data: dict) -> dict[str, dict[str, frozenset[str]]]:
+def parse_vin_rules(data: dict) -> tuple[int, Rules]:
   """Validate a rules file; raises on any malformed content. Platforms this build doesn't know are skipped, so a newer file stays usable."""
-  if data['schema'] != 1:
-    raise ValueError(f"unsupported schema {data['schema']}")
+  if data['schema'] != 1 or not isinstance(data['revision'], int):
+    raise ValueError(f"unsupported schema {data['schema']} or revision")
   groups = {**data.get('vds_groups', {}), **data.get('pos8_groups', {})}
   known = {str(car) for car in CAR}
-  return {platform: {key: _codes(entries, groups, _CODE_FORMATS[key]) for key, entries in rule.items()}
-          for platform, rule in data['platforms'].items() if platform in known}
+  rules = {platform: {key: _codes(entries, groups, _CODE_FORMATS[key]) for key, entries in rule.items()}
+           for platform, rule in data['platforms'].items() if platform in known}
+  if not all({'wmis', 'vds', 'model_years'} <= rule.keys() for rule in rules.values()):
+    raise ValueError('a platform is missing wmis, vds or model_years')
+  return data['revision'], rules
 
 
-def load_vin_rules() -> dict[str, dict[str, frozenset[str]]]:
-  for path in (VIN_RULES_DIR / VIN_RULES_NAME, VIN_RULES_BUNDLED):
+def _read(path: Path) -> tuple[int, Rules] | None:
+  try:
+    return parse_vin_rules(json.loads(path.read_text()))
+  except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    return None
+
+
+def load_vin_rules(directory: Path = VIN_RULES_DIR) -> Rules:
+  baseline = _read(VIN_RULES_BUNDLED)
+  runtime = directory / VIN_RULES_NAME
+  current = _read(runtime)
+  if baseline is not None and (current is None or current[0] < baseline[0]):
     try:
-      rules = parse_vin_rules(json.loads(path.read_text()))
-      if all({'wmis', 'vds', 'model_years'} <= rule.keys() for rule in rules.values()):
-        return rules
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-      continue
-  return {}
+      directory.mkdir(exist_ok=True)  # never the parents: /data/media/0 exists on a device only
+      tmp = runtime.with_name(f'{VIN_RULES_NAME}.{os.getpid()}.tmp')
+      tmp.write_bytes(VIN_RULES_BUNDLED.read_bytes())
+      os.replace(tmp, runtime)
+      current = baseline
+    except OSError:
+      current = baseline
+  return (current or baseline or (0, {}))[1]
 
 
 VIN_PLATFORMS = load_vin_rules()
