@@ -23,7 +23,7 @@ FORD_SAFETY_BP_STOCK_LONG = 0x8000
 FORD_SAFETY_BP_STATUS_417 = 0x100
 
 
-def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint, car_fw=()) -> None:
+def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint) -> None:
   ret.alphaLongitudinalAvailable = True
   ret.openpilotLongitudinalControl = bool(alpha_long)
 
@@ -34,9 +34,6 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint,
     safety.safetyParam &= ~FordSafetyFlags.LONG_CONTROL.value
     if not ret.flags & FordFlags.CANFD:
       safety.safetyParam |= FORD_SAFETY_BP_STOCK_LONG
-  # the panda reads the module's lane-centering status on 0x417 there (lka_ext.py, modes/ford.h)
-  if not ret.flags & FordFlags.CANFD and status_on_0x417(car_fw):
-    safety.safetyParam |= FORD_SAFETY_BP_STATUS_417
 
   # hybrid/EV data the car state reads (carstate_ext.py), from the fingerprint: the cluster's
   # hybrid display message, and all three traction battery messages
@@ -45,6 +42,19 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint,
     ret.flags |= FORD_FLAG_BP_HEV_CLUSTER_DATA
   if all(addr in main_bus for addr in (0x07A, 0x24B, 0x24C)):  # Battery_Traction_1/3/4_FD1
     ret.flags |= FORD_FLAG_BP_HEV_BATTERY_DATA
+
+
+def apply_status_417_safety_param(CP: structs.CarParams) -> None:
+  """Called from setup_interfaces at car init, after the library's car init has given back the part numbers the
+  steering module last answered (bluepilot_lateral init_ford_lateral_sp): the panda reads the module's lane-centering
+  status on 0x417 (modes/ford.h) exactly where the car code does (lka_ext.py, carstate.py), from the same CP.carFw."""
+  if CP.brand != "ford" or CP.flags & FordFlags.CANFD:
+    return
+  safety = CP.safetyConfigs[-1]
+  if status_on_0x417(CP.carFw):
+    safety.safetyParam |= FORD_SAFETY_BP_STATUS_417
+  else:
+    safety.safetyParam &= ~FORD_SAFETY_BP_STATUS_417
 
 
 def apply_ford_ext_params_sp(ret: structs.CarParamsSP) -> None:

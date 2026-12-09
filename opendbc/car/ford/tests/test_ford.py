@@ -221,6 +221,7 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     at car init on the modules that send it there, never on CAN FD nor on another module"""
     from opendbc.car import gen_empty_fingerprint
     from opendbc.car.ford.interface import CarInterface
+    from opendbc.sunnypilot.car.interfaces import setup_interfaces
     from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
     from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
     FORD_SAFETY_BP_STATUS_417 = 0x100  # interfaces_ext.FORD_SAFETY_BP_STATUS_417, modes/ford.h FORD_PARAM_BP_STATUS_417
@@ -230,7 +231,43 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
       for alpha_long in (False, True):
         car_fw = ford_fw_entries({DID_STRATEGY: module[0].encode() + b"\x00" * 10, DID_DATA_FILE: module[1].encode() + b"\x00" * 9})
         CP = CarInterface.get_params(car, gen_empty_fingerprint(), car_fw, alpha_long, False, False)
+        CP.carFw = car_fw  # as car_helpers.get_car sets it, before car init
+        setup_interfaces(CarInterface, CP, CarInterface.get_params_sp(CP, car, gen_empty_fingerprint(), car_fw, alpha_long, False, False))
         self.assertEqual(bool(CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_STATUS_417), expected, (module, alpha_long))
+
+  def test_the_panda_and_the_car_code_read_0x417_from_one_firmware_list(self):
+    """The panda's 0x417 bit and the car code's own reads of the module's status decide from the same list: the one car
+    init leaves in CarParams.carFw, with the part numbers the module last answered given back when it missed them at
+    this start. An Explorer whose module misses F188 at a start (strategy given back from the last answer) otherwise
+    stops its own Lane_Assist_Data1 while idle with the panda still blocking the camera's: nothing reaches the module"""
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.ford.carcontroller import CarController
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.hosts.sunnypilot.safety_param import LAST_ANSWER_PARAM
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+    from opendbc.sunnypilot.car.interfaces import setup_interfaces
+    FORD_SAFETY_BP_STATUS_417 = 0x100  # interfaces_ext.FORD_SAFETY_BP_STATUS_417, modes/ford.h FORD_PARAM_BP_STATUS_417
+    vin = "test-explorer-1"
+    al = ("L1MC-14D003-AL", "MB5C-14D007-BA")  # sends its status on 0x417
+    record = {LAST_ANSWER_PARAM: {"vin": vin, "strategy": al[0], "dataFile": al[1]}}
+    data_file_only = {DID_DATA_FILE: al[1].encode() + b"\x00" * 9}
+    both = {DID_STRATEGY: al[0].encode() + b"\x00" * 10, **data_file_only}
+    for answers, params, expected in ((data_file_only, record, True),  # F188 missed, given back
+                                      (data_file_only, {}, False),     # F188 missed, no record
+                                      (both, {}, True)):
+      with self.subTest(answers=sorted(answers), params=bool(params)):
+        car_fw = ford_fw_entries(answers)
+        CP = CarInterface.get_params(CAR.FORD_EXPLORER_MK6, gen_empty_fingerprint(), car_fw, False, False, False)
+        CP.carVin, CP.carFw = vin, car_fw  # as car_helpers.get_car sets them
+        CP_SP = CarInterface.get_params_sp(CP, CAR.FORD_EXPLORER_MK6, gen_empty_fingerprint(), car_fw, False, False, False)
+        setup_interfaces(CarInterface, CP, CP_SP, [params])
+        CI = CarInterface(CP, CP_SP)
+        CC = CI.CC
+        assert isinstance(CC, CarController)
+        self.assertEqual(bool(CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_STATUS_417), expected)
+        self.assertEqual(CC.bp_lka.status_read, expected)
+        self.assertEqual(ford_state(CI).limit_status_0x417, expected)
 
   def test_the_compensated_yaw_rate_is_read_from_0x077(self):
     """The brake module's compensated yaw rate (0x077, deg/s on the wire), what every steering module run steers on, in
