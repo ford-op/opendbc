@@ -156,7 +156,7 @@ static bool ford_stock_curvature_checks(int desired_curvature, bool steer_contro
 // nor ramping out (LatCtlSte_D_Stat 2 or 3; a report of 2 or 3 holds it too), and for the next FORD_LKA_HOLD_FRAMES of
 // the camera's frames after openpilot's own Lane_Assist_Data1 or an active request. An intervention reaching the
 // module in lane centering's ramp-out after a release puts it back to lane centering on openpilot's last command for
-// as long as the camera asks; two senders interleaved flip its state every frame (executed on the F-150's and the
+// as long as the camera asks; two senders interleaved flip its state every frame (confirmed on the F-150's and the
 // Explorer's modules). Nothing is held at init, so the camera's passes from the first frame
 // (the host sends its own while the module's status is 2, 3 or unknown to it); a lost status stream keeps the last
 // state; the hold counts the camera's frames, not time, so it never comes back. Only where that status is read: CAN FD

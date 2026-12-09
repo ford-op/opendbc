@@ -245,7 +245,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
   def test_camera_lane_assist_shut_out_from_the_first_active_request(self):
     """The camera's Lane_Assist_Data1 is shut out in the frame an active steering request is let through, before
     openpilot's own Lane_Assist_Data1 and before the module reports lane centering (it enters it within 8 ms on the
-    F-150's, executed), and stays out for FORD_LKA_HOLD_FRAMES of its frames after the last one
+    F-150's, confirmed), and stays out for FORD_LKA_HOLD_FRAMES of its frames after the last one
     and until the module reports idle"""
     if self.LKA_STATUS is None:
       return
@@ -273,7 +273,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
   def test_camera_lane_assist_waits_for_lane_centering_to_end(self):
     """While the module reports lane centering active or ramping out (LatCtlSte_D_Stat 2 or 3) the camera's
     Lane_Assist_Data1 is not forwarded, whatever openpilot sends: an intervention reaching the module in the ramp-out
-    after a release puts it back to lane centering on openpilot's last command (executed)"""
+    after a release puts it back to lane centering on openpilot's last command (confirmed)"""
     for state in range(8):
       self._rx(self._lc_status_msg(state))
       self.assertEqual(self.LKA_STATUS is not None and state not in (2, 3), self._camera_lka_forwarded(), state)
