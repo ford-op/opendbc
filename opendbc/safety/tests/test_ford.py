@@ -984,6 +984,11 @@ class TestFordCANStatus417StockSafety(TestFordSafetyBase):
   def _ignore_frequency_check_msgs(self):
     return [self._lc_status_msg(1)]  # 1 Hz and on every change: comma's minimum rate is not asked of it
 
+  def test_no_accdata(self):
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ACCDATA", 0, {})))
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, MSG_ACCDATA))  # the camera's ACC reaches the car
+
 
 class TestFordCANStatus417LongitudinalSafety(TestFordLongitudinalSafety):
   """BluePilot: the same with openpilot longitudinal"""

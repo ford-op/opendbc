@@ -143,7 +143,7 @@ class CarInterface(CarInterfaceBase):
     ret.centerToFront = ret.wheelbase * 0.44
 
     # BluePilot: the alpha toggle decides openpilot longitudinal vs stock ACC on every Ford but the 16-byte (TRON) platforms
-    apply_ford_ext_params(ret, alpha_long, fingerprint, car_fw)
+    apply_ford_ext_params(ret, alpha_long, fingerprint)
     return ret
 
   @staticmethod
