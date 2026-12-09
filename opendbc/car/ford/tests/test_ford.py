@@ -246,6 +246,7 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     init leaves in CarParams.carFw, with the part numbers the module last answered given back when it missed them at
     this start. An Explorer whose module misses F188 at a start (strategy given back from the last answer) otherwise
     stops its own Lane_Assist_Data1 while idle with the panda still blocking the camera's: nothing reaches the module"""
+    from typing import Any
     from opendbc.car import gen_empty_fingerprint
     from opendbc.car.ford.carcontroller import CarController
     from opendbc.car.ford.interface import CarInterface
@@ -259,9 +260,10 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     record = {LAST_ANSWER_PARAM: {"vin": vin, "strategy": al[0], "dataFile": al[1]}}
     data_file_only = {DID_DATA_FILE: al[1].encode() + b"\x00" * 9}
     both = {DID_STRATEGY: al[0].encode() + b"\x00" * 10, **data_file_only}
-    for answers, params, expected in ((data_file_only, record, True),  # F188 missed, given back
-                                      (data_file_only, {}, False),     # F188 missed, no record
-                                      (both, {}, True)):
+    cases: list[tuple[dict, dict[str, Any], bool]] = [(data_file_only, record, True),  # F188 missed, given back
+                                                      (data_file_only, {}, False),     # F188 missed, no record
+                                                      (both, {}, True)]
+    for answers, params, expected in cases:
       with self.subTest(answers=sorted(answers), params=bool(params)):
         car_fw = ford_fw_entries(answers)
         CP = CarInterface.get_params(CAR.FORD_EXPLORER_MK6, gen_empty_fingerprint(), car_fw, False, False, False)
