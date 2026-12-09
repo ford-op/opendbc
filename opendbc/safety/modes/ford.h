@@ -582,6 +582,8 @@ static safety_config ford_init(uint16_t param) {
 
   const uint16_t FORD_PARAM_CANFD = 2;
   const bool ford_canfd = GET_FLAG(param, FORD_PARAM_CANFD);
+  // the 16-byte Fords (TRON)
+  const uint16_t FORD_PARAM_TRON = 4;
   // BluePilot: the module sends its lane-centering status on 0x417 (set by car init from the module's program)
   const uint16_t FORD_PARAM_BP_STATUS_417 = 0x100U;
   const bool ford_status_417 = !ford_canfd && GET_FLAG(param, FORD_PARAM_BP_STATUS_417);
@@ -601,7 +603,6 @@ static safety_config ford_init(uint16_t param) {
       ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS)
                               : BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_TX_MSGS);
     }
-    const uint16_t FORD_PARAM_TRON = 4;
     if (GET_FLAG(param, FORD_PARAM_TRON)) {
       ret = BUILD_SAFETY_CFG(ford_tron_rx_checks, FORD_TRON_TX_MSGS);
     }
@@ -625,10 +626,9 @@ static safety_config ford_init(uint16_t param) {
   // BluePilot: its startup bits (which check runs; BluePilot's own lateral's pinion source): the pinion RX check applies
   // only when it is consumed. The 16-byte Fords have no pinion geometry (classic/values.py), and their RX checks no 8-byte
   // pinion message: the pinion bits (0-4) are dropped there, so their curvature is always measured on the yaw rate
-  const uint16_t FORD_PARAM_SIXTEEN_BYTE = 4;
   const uint16_t FORD_PARAM_SP_BPC_NO_PINION = 0xFFE0U;  // every bit but the pinion bits, 0-4
-  const uint16_t param_sp = GET_FLAG(param, FORD_PARAM_SIXTEEN_BYTE) ? (safety_setup.current_safety_param_sp & FORD_PARAM_SP_BPC_NO_PINION)
-                                                                     : safety_setup.current_safety_param_sp;
+  const uint16_t param_sp = GET_FLAG(param, FORD_PARAM_TRON) ? (safety_setup.current_safety_param_sp & FORD_PARAM_SP_BPC_NO_PINION)
+                                                             : safety_setup.current_safety_param_sp;
   if (ford_bp_init(param_sp)) {
     if (ford_canfd) {
       SET_RX_CHECKS(ford_canfd_pinion_rx_checks, ret);
