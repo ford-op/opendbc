@@ -359,7 +359,8 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   }
 
   // Safety check for Lane_Assist_Data1 action
-  if (msg->addr == FORD_Lane_Assist_Data1) {
+  // BluePilot: a frame refused for its tail never goes out: its angle-mode bits and its hold on the camera's are not taken
+  if ((msg->addr == FORD_Lane_Assist_Data1) && !tail_violation) {
     // Do not allow steering using Lane_Assist_Data1 (Lane-Departure Aid).
     // This message must be sent for Lane Centering to work, and can include
     // values such as the steering angle or lane curvature for debugging,

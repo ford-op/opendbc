@@ -807,6 +807,25 @@ class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
       msg[0].data[4] |= 1 << 3
       self.assertFalse(self._tx(msg), controls_allowed)
 
+  def test_tail_refused_lane_assist_changes_nothing(self):
+    # BluePilot: a Lane_Assist_Data1 refused for its tail never went out: neither the angle-mode bits it carries nor its
+    # hold on the camera's frame take effect. The same frame with a zero tail does both
+    for bad_tail in (True, False):
+      with self.subTest(bad_tail=bad_tail):
+        self._reset_safety_hooks()
+        self._rx(self._lc_status_msg(1))
+        msg = self._lkas_command_msg(0)
+        msg[0].data[4] |= 1     # angle mode engaged (bluepilot_lateral/can/LANE_ASSIST_DATA1.md)
+        msg[0].data[5] = 0x12   # shadow curvature
+        msg[0].data[6] = 0x34
+        if bad_tail:
+          msg[0].data[15] = 1
+        self.assertEqual(not bad_tail, self._tx(msg))
+        for copy in (self.safety.safety_a, self.safety.safety_b):
+          self.assertEqual(not bad_tail, copy.state.bp.angle_mode_engaged)
+          self.assertEqual(0 if bad_tail else 0x1234, copy.state.bp.shadow_curvature_raw)
+        self.assertEqual(bad_tail, self._camera_lka_forwarded())
+
   def test_tail_refused_frame_is_not_the_last_frame_sent(self):
     # BluePilot: a steering frame refused for its tail never went out, so the next one is checked against the last
     # that did: two frames a jerk step apart pass, and the second is refused when the first was
