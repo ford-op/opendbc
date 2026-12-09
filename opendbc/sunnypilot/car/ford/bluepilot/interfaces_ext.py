@@ -7,6 +7,7 @@ radar in the DBC (CAN FD) and always runs openpilot longitudinal on the CAN Ford
 
 Called at the end of CarInterface._get_params() in opendbc/car/ford/interface.py.
 """
+from opendbc.bluepilot_lateral.core.strategy import status_on_0x417
 from opendbc.car import structs
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.values import FordFlags, FordSafetyFlags
@@ -16,9 +17,13 @@ from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import FORD_FLAG_BP_HEV_
 # own ACC runs. Upstream's CAN Ford always gets the longitudinal set, so the bit is BluePilot's
 # own and the top bit, as far as possible from where upstream adds Ford flags.
 FORD_SAFETY_BP_STOCK_LONG = 0x8000
+# Safety param bit (ford.h): the steering module sends its lane-centering status on 0x417 (TrailerAid_Data2 byte 2,
+# the 2020-24 Explorer's programs), so the panda can forward the camera's Lane_Assist_Data1 while openpilot isn't
+# steering. Below bit 9: StarPilot packs BluePilot's startup bits into bits 9-15
+FORD_SAFETY_BP_STATUS_417 = 0x100
 
 
-def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint) -> None:
+def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint, car_fw=()) -> None:
   ret.alphaLongitudinalAvailable = True
   ret.openpilotLongitudinalControl = bool(alpha_long)
 
@@ -29,6 +34,9 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     safety.safetyParam &= ~FordSafetyFlags.LONG_CONTROL.value
     if not ret.flags & FordFlags.CANFD:
       safety.safetyParam |= FORD_SAFETY_BP_STOCK_LONG
+  # the panda reads the module's lane-centering status on 0x417 there (lka_ext.py, modes/ford.h)
+  if not ret.flags & FordFlags.CANFD and status_on_0x417(car_fw):
+    safety.safetyParam |= FORD_SAFETY_BP_STATUS_417
 
   # hybrid/EV data the car state reads (carstate_ext.py), from the fingerprint: the cluster's
   # hybrid display message, and all three traction battery messages

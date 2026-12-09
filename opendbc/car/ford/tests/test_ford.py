@@ -3,9 +3,19 @@ import unittest
 
 from opendbc.car.structs import CarParams
 from opendbc.car.fw_versions import build_fw_dict
+from opendbc.car.ford.carstate import CarState
+from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR, FW_QUERY_CONFIG, FW_PATTERN, get_platform_codes, match_fw_to_car_fuzzy
 from opendbc.car.ford.fingerprints import FW_VERSIONS
 from opendbc.testing import fuzzy_test, parameterized
+
+
+def ford_state(CI: CarInterface) -> CarState:
+  """The interface's car state as Ford's own, which carries BluePilot's fields (narrows the type for ty)."""
+  CS = CI.CS
+  assert isinstance(CS, CarState)
+  return CS
+
 
 Ecu = CarParams.Ecu
 
@@ -36,6 +46,288 @@ ECU_PART_NUMBER = {
     b"14H102",  # Ford Q4
   ],
 }
+
+
+class TestFordCarState(unittest.TestCase):  # BluePilot
+  def test_the_steering_frames_the_panda_returned_reach_the_car_state_in_order(self):
+    """pandad returns each frame the panda put on the bus on its bus + 0x80 and each one it refused on its bus + 0xC0, in
+    the order the panda handled them; the car state keeps the steering frames among them, bytes and which (for BluePilot
+    lateral's ledger), and counts the refused ones as before. Other messages and other buses are left out."""
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    CP = CarInterface.get_non_essential_params(CAR.FORD_EXPLORER_MK6)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.FORD_EXPLORER_MK6)
+    CI = CarInterface(CP, CP_SP)
+    frames = [CanData(0x3D3, b'\x01' * 8, 0x80), CanData(0x083, b'\x02' * 8, 0xC0), CanData(0x3D3, b'\x03' * 8, 0xC0),
+              CanData(0x3D3, b'\x04' * 8, 0x82), CanData(0x3D3, b'\x05' * 8, 0x80)]
+    CI.update([(10_000_000, frames)])
+    self.assertEqual(ford_state(CI).steering_returns, [(b'\x01' * 8, True), (b'\x03' * 8, False), (b'\x05' * 8, True)])
+    self.assertEqual(ford_state(CI).steering_tx_blocked, 1)
+
+  def test_update_takes_one_packet_as_comma_does(self):
+    """comma's car interfaces take one CAN packet (timestamp, frames) as well as a list of them (CANParser.update wraps a
+    single one), and upstream's test_models hands update one packet a step (test_car_interface). The Ford interface reads
+    the packets itself first (the refused steering frames): it takes both forms alike."""
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CAN_REJECTED_BUS_OFFSET, CarInterface
+    CP = CarInterface.get_non_essential_params(CAR.FORD_EXPLORER_MK6)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.FORD_EXPLORER_MK6)
+    frames = [CanData(0x3D3, b"\x01" * 8, CAN_REJECTED_BUS_OFFSET), CanData(0x083, bytes(8), CAN_REJECTED_BUS_OFFSET)]
+    one, many = CarInterface(CP, CP_SP), CarInterface(CP, CP_SP)
+    for i in range(3):
+      one.update((i * 10_000_000, frames))
+      many.update([(i * 10_000_000, frames)])
+    self.assertEqual((ford_state(one).steering_tx_blocked, ford_state(many).steering_tx_blocked), (3, 3))
+    self.assertEqual(getattr(one.CS, "steering_returns", None), getattr(many.CS, "steering_returns", None))
+
+  def test_the_explorers_limit_status_is_read_from_0x417(self):
+    """The 2020-24 Explorer's steering module sends its limit status on 0x417 byte 2 bits 5-6, on every change and
+    once a second, and its 0x3CC status is always 0: the car state reads it there,
+    holds it between frames, and has none before the first frame. Not on a module that doesn't send it there."""
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.car.ford.values import DBC
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+
+    def interface(car, module):
+      CP = CarInterface.get_non_essential_params(car)
+      CP.carFw = ford_fw_entries({DID_STRATEGY: module[0].encode() + b"\x00" * 10, DID_DATA_FILE: module[1].encode() + b"\x00" * 9})
+      return CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car)), CANPacker(DBC[CP.carFingerprint][Bus.pt])
+
+    CI, packer = interface(CAR.FORD_EXPLORER_MK6, ("L1MC-14D003-AL", "MB5C-14D007-BA"))
+    CI.update([(0, [])])
+    self.assertIsNone(ford_state(CI).pscm_limit)
+    t = 0
+    for limit in (0, 1, 2, 3, 0):
+      addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlLim_D_Stat_417": limit, "LatCtlSte_D_Stat_417": 2,
+                                                                   "SelDrvMdeSte_D_Stat": 1, "EsaOn_B_Stat": 1})
+      self.assertEqual((dat[2] >> 5) & 3, limit)  # byte 2 bits 5-6, as the module sends it
+      self.assertEqual((dat[2] >> 2) & 7, 2)      # and its control status in bits 2-4
+      t += 10_000_000
+      CI.update([(t, [CanData(addr, dat, bus)])])
+      for _ in range(5):  # no frame for 50 ms: held
+        t += 10_000_000
+        CI.update([(t, [])])
+        self.assertEqual(ford_state(CI).pscm_limit, limit)
+    for car, module in ((CAR.FORD_EXPLORER_MK6, ("P1MC-14D003-AA", "PB5C-14D007-NB")), (CAR.FORD_F_150_MK14, ("ML3V-14D003-BD", "ML34-14D007-EDL"))):
+      CI, packer = interface(car, module)
+      addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlLim_D_Stat_417": 2})
+      CI.update([(10_000_000, [CanData(addr, dat, bus)])])
+      self.assertIsNone(ford_state(CI).pscm_limit, module)
+
+  def test_the_explorers_limit_status_ages_out_when_0x417_stops(self):
+    """0x417 comes on every change and once a second, so a held status is exact while its frames come; when they stop
+    the status is no longer known: none once its last frame is 3 s old (three of the module's periods), as before the
+    first frame, so the health check does not leave every later frame out for the rest of the drive."""
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.car.ford.values import DBC
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+    CP = CarInterface.get_non_essential_params(CAR.FORD_EXPLORER_MK6)
+    CP.carFw = ford_fw_entries({DID_STRATEGY: b"L1MC-14D003-AL" + b"\x00" * 10, DID_DATA_FILE: b"MB5C-14D007-BA" + b"\x00" * 9})
+    CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, CAR.FORD_EXPLORER_MK6))
+    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+    addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlLim_D_Stat_417": 2, "LatCtlSte_D_Stat_417": 2})
+    t = 0
+    for _ in range(3):  # once a second, status 2 (the module at its limit), then the frames stop
+      for k in range(100):
+        t += 10_000_000
+        CI.update([(t, [CanData(addr, dat, bus)] if k == 0 else [])])
+        self.assertEqual(ford_state(CI).pscm_limit, 2)
+    for _ in range(200):  # 1.00 to 2.99 s after the last frame: still held
+      t += 10_000_000
+      CI.update([(t, [])])
+      self.assertEqual(ford_state(CI).pscm_limit, 2)
+    for _ in range(300):  # 3 s and more: no status
+      t += 10_000_000
+      CI.update([(t, [])])
+      self.assertIsNone(ford_state(CI).pscm_limit)
+    t += 10_000_000
+    CI.update([(t, [CanData(addr, dat, bus)])])  # the frames come back
+    self.assertEqual(ford_state(CI).pscm_limit, 2)
+
+  def test_a_logged_limit_reaches_the_car_state(self):
+    """A logged 2021 Explorer drive (tests/data/explorer_0x417_limit.csv): its module reached its limit with openpilot
+    steering and no driver input, and the build that drove it never knew (its limit read "unknown" throughout).
+    Every logged 0x417 frame through the car state at 100 Hz: the limit and control
+    status it holds equal the module's last frame on every tick, and it holds the limit at 2 for the module's 1.0 s."""
+    from pathlib import Path
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+    frames = [(int(t), bytes.fromhex(d)) for t, d in (line.split(",") for line in
+              (Path(__file__).parent / "data" / "explorer_0x417_limit.csv").read_text().splitlines()[4:])]
+    CP = CarInterface.get_non_essential_params(CAR.FORD_EXPLORER_MK6)
+    CP.carFw = ford_fw_entries({DID_STRATEGY: b"L1MC-14D003-AL" + b"\x00" * 10, DID_DATA_FILE: b"MB5C-14D007-BA" + b"\x00" * 9})
+    CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, CAR.FORD_EXPLORER_MK6))
+    last, at_limit, i = None, 0, 0
+    for tick in range(frames[0][0] // 10, 60_000 // 10):
+      now = []
+      while i < len(frames) and frames[i][0] // 10 <= tick:
+        now.append(CanData(0x417, frames[i][1], 0))
+        last = frames[i][1]
+        i += 1
+      CI.update([(tick * 10_000_000, now)])
+      if last is not None:
+        self.assertEqual(getattr(CI.CS, "pscm_limit", None), (last[2] >> 5) & 3, tick)
+        self.assertEqual(getattr(CI.CS, "pscm_lc_state", None), (last[2] >> 2) & 7, tick)
+        at_limit += 3400 <= tick < 3600 and getattr(CI.CS, "pscm_limit", None) == 2
+    self.assertEqual(at_limit, 70)  # 34.0-36.0 s: 0.70 s at 2 in all, the module's own spans (34.418-35.468 s, flickering)
+
+  def test_the_modules_lane_centering_status(self):
+    """The steering module's control status (LatCtlSte_D_Stat's values) for openpilot's own Lane_Assist_Data1
+    (bluepilot/lka_ext.py): 0x3CC on CAN FD; 0x417 byte 2 bits 2-4 on the 2020-24 Explorer's programs, whose 0x3CC
+    carries none, held between frames; none on any other module"""
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.car.ford.values import DBC
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+
+    def interface(car, module):
+      CP = CarInterface.get_non_essential_params(car)
+      CP.carFw = ford_fw_entries({DID_STRATEGY: module[0].encode() + b"\x00" * 10, DID_DATA_FILE: module[1].encode() + b"\x00" * 9})
+      return CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car)), CANPacker(DBC[CP.carFingerprint][Bus.pt])
+
+    for state in range(5):
+      CI, packer = interface(CAR.FORD_EXPLORER_MK6, ("L1MC-14D003-AL", "MB5C-14D007-BA"))
+      CI.update([(0, [])])
+      self.assertIsNone(getattr(CI.CS, "pscm_lc_state", None))
+      addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlSte_D_Stat_417": state, "LatCtlLim_D_Stat_417": 1})
+      CI.update([(10_000_000, [CanData(addr, dat, bus)])])
+      CI.update([(20_000_000, [])])
+      self.assertEqual(getattr(CI.CS, "pscm_lc_state", None), state)
+      CI, packer = interface(CAR.FORD_F_150_MK14, ("ML3V-14D003-BD", "ML34-14D007-EDL"))
+      addr, dat, bus = packer.make_can_msg("Lane_Assist_Data3_FD1", 0, {"LatCtlSte_D_Stat": state})
+      for t in (10_000_000, 20_000_000):  # the car state's first update after start is its own
+        CI.update([(t, [CanData(addr, dat, bus)])])
+      self.assertEqual(getattr(CI.CS, "pscm_lc_state", None), state)
+    CI, packer = interface(CAR.FORD_EXPLORER_MK6, ("P1MC-14D003-AA", "PB5C-14D007-NB"))
+    addr, dat, bus = packer.make_can_msg("TrailerAid_Data2", 0, {"LatCtlSte_D_Stat_417": 2})
+    CI.update([(10_000_000, [CanData(addr, dat, bus)])])
+    self.assertIsNone(getattr(CI.CS, "pscm_lc_state", None))
+
+  def test_the_panda_reads_0x417_only_where_the_module_sends_it_there(self):
+    """BluePilot's safety bit 0x100 (the panda reads the module's lane-centering status on 0x417, modes/ford.h): set
+    at car init on the modules that send it there, never on CAN FD nor on another module"""
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+    FORD_SAFETY_BP_STATUS_417 = 0x100  # interfaces_ext.FORD_SAFETY_BP_STATUS_417, modes/ford.h FORD_PARAM_BP_STATUS_417
+    for car, module, expected in ((CAR.FORD_EXPLORER_MK6, ("L1MC-14D003-AL", "MB5C-14D007-BA"), True),
+                                  (CAR.FORD_EXPLORER_MK6, ("P1MC-14D003-AA", "PB5C-14D007-NB"), False),
+                                  (CAR.FORD_F_150_MK14, ("ML3V-14D003-BD", "ML34-14D007-EDL"), False)):
+      for alpha_long in (False, True):
+        car_fw = ford_fw_entries({DID_STRATEGY: module[0].encode() + b"\x00" * 10, DID_DATA_FILE: module[1].encode() + b"\x00" * 9})
+        CP = CarInterface.get_params(car, gen_empty_fingerprint(), car_fw, alpha_long, False, False)
+        self.assertEqual(bool(CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_STATUS_417), expected, (module, alpha_long))
+
+  def test_the_compensated_yaw_rate_is_read_from_0x077(self):
+    """The brake module's compensated yaw rate (0x077, deg/s on the wire), what every steering module run steers on, in
+    rad/s for the fallback's band (yaw_rate_meas): the last sample with a value, held over the power-up pattern (raw
+    0xFFE) and a late frame, as the panda holds its measurement (modes/ford.h), and 0 before any."""
+    import math
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus
+    from opendbc.car.can_definitions import CanData
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.car.ford.values import DBC
+    for car in (CAR.FORD_F_150_MK14, CAR.FORD_EXPLORER_MK6):
+      with self.subTest(car=str(car)):
+        CP = CarInterface.get_non_essential_params(car)
+        CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car))
+        packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+        CI.update([(0, [])])
+        self.assertEqual(ford_state(CI).yaw_rate_meas, 0.0)
+        t = 0
+        for deg_s in (10.0, -5.0, 0xFFE * 0.03663 - 75):
+          addr, dat, bus = packer.make_can_msg("BrakeSnData_3", 0, {"VehYawComp_W_Actl": deg_s})
+          t += 10_000_000
+          CI.update([(t, [CanData(addr, dat, bus)])])
+          expect = -5.0 if deg_s > 74.9 else deg_s
+          self.assertAlmostEqual(ford_state(CI).yaw_rate_meas, math.radians(expect), delta=math.radians(0.03663))
+        addr, dat, bus = packer.make_can_msg("BrakeSnData_3", 0, {"VehYawComp_W_Actl": 2.0})
+        t += 10_000_000
+        CI.update([(t, [CanData(addr, dat, bus)])])
+        for _ in range(12):
+          t += 10_000_000
+          CI.update([(t, [])])
+          self.assertAlmostEqual(ford_state(CI).yaw_rate_meas, math.radians(2.0), delta=math.radians(0.03663))
+
+
+class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
+  def _sent(self, car, switched_off: bool, v: float = 25.0, yaw_offset: float = 0.0) -> list[float]:
+    """comma's stock path of the car controller (no BluePilot lateral) for 1 s at v (25 m/s), a 0.002 1/m request on the
+    measured curvature: the curvature on the wire at each steering frame. yaw_offset: what the restraints module's yaw
+    rate (0x091) reads over the truck's, which the compensated one (0x077) carries."""
+    from opendbc.can import CANPacker, CANParser
+    from opendbc.car import Bus, structs
+    from opendbc.car.ford.carcontroller import CarController
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.car.ford.values import DBC, FordFlags
+    from opendbc.bluepilot_lateral.core.values_ext import FordLateralFlagsSP
+    request = 0.002
+    CP = CarInterface.get_non_essential_params(car)
+    dbc = DBC[CP.carFingerprint][Bus.pt]
+    CP_SP = structs.CarParamsSP(flags=FordLateralFlagsSP.BP_LATERAL_SWITCHED_OFF if switched_off else 0)
+    cc = CarController(DBC[CP.carFingerprint], CP, CP_SP)
+    stub = CANPacker(dbc).dbc.name_to_msg
+    msg = 'LateralMotionControl2' if CP.flags & FordFlags.CANFD else 'LateralMotionControl'
+    parser = CANParser(dbc, [(msg, 0)], 0)
+
+    class CS:
+      out = structs.CarState(vEgo=v, vEgoRaw=v, yawRate=-request * v + yaw_offset,
+                             cruiseState=structs.CarState.CruiseState(available=True)).as_reader()
+      yaw_rate_meas = -request * v
+      yaw_rate_meas_speeds = (v,)
+      buttons_stock_values = {s: 0 for s in stub['Steering_Data_FD1'].sigs}
+      acc_tja_status_stock_values = {s: 0 for s in stub['ACCDATA_3'].sigs}
+      lkas_status_stock_values = {s: 0 for s in stub['IPMA_Data'].sigs}
+      lka_stock_values = {s: 0 for s in stub['Lane_Assist_Data1'].sigs}
+      pscm_lc_state = None
+    CC = structs.CarControl(latActive=True, enabled=True, actuators=structs.CarControl.Actuators(curvature=request))
+    sent = []
+    for frame in range(100):  # 1 s
+      _, sends = cc.update(CC.as_reader(), structs.CarControlSP(), CS, frame * 10_000_000)
+      lat = [tuple(m) for m in sends if m[0] == parser.dbc.name_to_msg[msg].address]
+      if lat:
+        parser.update([(frame * 10_000_000, lat)])
+        sent.append(-parser.vl[msg]['LatCtlCurv_No_Actl'])
+    self.assertEqual(len(sent), 20)
+    return sent
+
+  def test_a_learnt_yaw_offset_does_not_hold_the_curve_back(self):
+    """A healthy truck whose brake module has learnt the restraints module's yaw offset:
+    0x091 reads 0.025 rad/s (the fleet's largest, the 2021 Explorer's) over the truck's yaw rate, 0x077 the truck's own.
+    The band around the measured curvature is on 0x077, as the panda's: at 11 m/s the 0.002 1/m request is on the wire,
+    where a band on 0x091 sat 0.0023 1/m off the truck and held a left curve short (0.0017 1/m) and pulled a straight
+    into a right one. Both offsets, both ways of the fallback."""
+    for switched_off in (False, True):
+      for yaw_offset in (0.025, -0.025):
+        with self.subTest(switched_off=switched_off, yaw_offset=yaw_offset):
+          sent = self._sent(CAR.FORD_EXPLORER_MK6, switched_off, v=11.0, yaw_offset=yaw_offset)
+          self.assertAlmostEqual(sent[-1], 0.002, delta=2e-5)
+
+  def test_with_bluepilot_lateral_switched_off_it_is_commas_code(self):
+    """"Disable BP Lateral Control" on: comma's stock car controller as comma wrote it, its smoothing included, on the
+    F-150 and the Bronco Sport (0.00186 1/m after 1 s); the Explorer as before."""
+    for car, smoothed in ((CAR.FORD_F_150_MK14, True), (CAR.FORD_BRONCO_SPORT_MK1, True), (CAR.FORD_EXPLORER_MK6, False)):
+      with self.subTest(car=car):
+        sent = self._sent(car, switched_off=True)
+        if smoothed:
+          self.assertAlmostEqual(sent[-1], 0.00186, delta=2e-5)
+        else:
+          self.assertAlmostEqual(sent[-1], 0.002, delta=2e-5)
 
 
 class TestFordFW(unittest.TestCase):

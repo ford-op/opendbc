@@ -319,10 +319,10 @@ FW_QUERY_CONFIG = FwQueryConfig(
       logging=True,
     ) for block_id, ecus in ASBUILT_BLOCKS],
     # BluePilot: the steering module's strategy (F188), data file (F10A) and calibration (F124), logged and never
-    # matched. Together they key the module's row in BluePilot's firmware tuning table; "Report Firmware Status" in
-    # BluePilot's vehicle settings sends them for the table's coverage check. F188 is asked again though the first two
-    # requests above ask it: a 2021 F-150 started while the comma was booting answered none of the steering module's
-    # early requests and every later one. +0.1 s a start when the module doesn't answer.
+    # matched: they are the key of the module's row (bluepilot_lateral/core/strategy.py). Each is asked once here. F188
+    # is asked again though the first two requests above ask it: a 2021 F-150 started while the comma was booting
+    # answered none of the steering module's early requests (F188, DE00-DE02) and both of these later ones, so the row
+    # had no strategy and the drive fell back. +0.1 s a start when the module doesn't answer
     *[Request(
       [StdQueries.TESTER_PRESENT_REQUEST, bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER]) + p16(did)],
       [StdQueries.TESTER_PRESENT_RESPONSE, bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER + 0x40]) + p16(did)],
