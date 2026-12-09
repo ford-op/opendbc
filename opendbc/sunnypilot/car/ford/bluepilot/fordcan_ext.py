@@ -13,7 +13,8 @@ def create_acc_msg(packer, CAN: CanBus, long_active: bool, gas: float, accel: fl
     "AccBrkTot_A_Rq": accel,                            # Brake total accel request: [-20|11.9449] m/s^2
     "Cmbb_B_Enbl": 1 if long_active else 0,             # Enabled: 0=No, 1=Yes
     "AccPrpl_A_Rq": gas,                                # Acceleration request: [-5|5.23] m/s^2
-    "AccPrpl_A_Pred": -5.0,                             # Acceleration request: [-5|5.23] m/s^2
+    # the PCM takes the larger of this and AccPrpl_A_Rq for 2 s after cruise engages: the gas request, as the core sends
+    "AccPrpl_A_Pred": gas,                              # Acceleration request: [-5|5.23] m/s^2
     "AccResumEnbl_B_Rq": 1 if long_active else 0,
     "AccVeh_V_Trg": v_ego_kph,                          # Target speed: [0|255] km/h
     "AccBrkPrchg_B_Rq": 1 if precharge_actuate else 0,  # Pre-charge brake request: 0=No, 1=Yes
@@ -100,9 +101,30 @@ def create_acc_ui_msg(packer, CAN: CanBus, CP, main_on: bool, enabled: bool, fcw
   return packer.make_can_msg("ACCDATA_3", CAN.main, values)
 
 
-def create_lkas_ui_msg(packer, CAN: CanBus, steer_alert: bool, hud_control, stock_values: dict):
+# IPMA_Data's fields copied from the camera as it sends them; the build's own 0x3D8 is sent again in the frame any of
+# them changes (hud_ext.py), not only on its 1 Hz clock (otherwise the high-beam request reached the
+# truck up to 4.9 s late, and 20 of 30 feature-number changes never)
+IPMA_COPIED = (
+  "FeatConfigIpmaActl",
+  "FeatNoIpmaActl",
+  "PersIndexIpma_D_Actl",
+  "AhbcRampingV_D_Rq",     # AHB ramping
+  "LaDenyStats_B_Dsply",   # LKAS error
+  "CamraDefog_B_Req",      # Windshield heater?
+  "CamraStats_D_Dsply",    # Camera status
+  "DasAlrtLvl_D_Dsply",    # DAS alert level
+  "DasStats_D_Dsply",      # DAS status
+  "DasWarn_D_Dsply",       # DAS warning
+  "AhbHiBeam_D_Rq",        # AHB status
+  "Passthru_63",
+  "Passthru_48",
+)
+
+
+def create_lkas_ui_msg(packer, CAN: CanBus, steer_alert: bool, hud_control, stock_values: dict, lat_active: bool = True):
   """Upstream's IPMA/LKAS cluster status (IPMA_Data) as BP7 sends it: each lane line on its own
-  (departure, visible, else Suppress), whether or not openpilot is engaged.
+  (departure, visible, else Suppress) while openpilot steers; while it doesn't, the camera's own lane-keeping
+  graphic (Ford's lane keeping acts then, with its intervention arrows). Level1 on a steer alert.
 
   LaActvStats_D_Dsply (left \\ right):
     Right ->   | Intervene | Warning | Suppress | Available | None
@@ -115,24 +137,11 @@ def create_lkas_ui_msg(packer, CAN: CanBus, steer_alert: bool, hud_control, stoc
   left = 4 if hud_control.leftLaneDepart else 1 if hud_control.leftLaneVisible else 2       # Intervene, Available, Suppress
   right = 20 if hud_control.rightLaneDepart else 5 if hud_control.rightLaneVisible else 10  # Intervene, Available, Suppress
 
-  values = {s: stock_values[s] for s in [
-    "FeatConfigIpmaActl",
-    "FeatNoIpmaActl",
-    "PersIndexIpma_D_Actl",
-    "AhbcRampingV_D_Rq",     # AHB ramping
-    "LaDenyStats_B_Dsply",   # LKAS error
-    "CamraDefog_B_Req",      # Windshield heater?
-    "CamraStats_D_Dsply",    # Camera status
-    "DasAlrtLvl_D_Dsply",    # DAS alert level
-    "DasStats_D_Dsply",      # DAS status
-    "DasWarn_D_Dsply",       # DAS warning
-    "AhbHiBeam_D_Rq",        # AHB status
-    "Passthru_63",
-    "Passthru_48",
-  ]}
+  values = {s: stock_values[s] for s in IPMA_COPIED}
 
   values.update({
-    "LaActvStats_D_Dsply": left + right,        # LKAS status (lane lines) [0|31]
+    "LaActvStats_D_Dsply": left + right if lat_active else stock_values["LaActvStats_D_Dsply"],  # LKAS status (lane lines) [0|31]
+    # Level 1 only: Levels 2-3 had no input from controlsd
     "LaHandsOff_D_Dsply": 1 if steer_alert else 0,  # 0=HandsOn, 1=Level1 (w/o chime)
   })
   return packer.make_can_msg("IPMA_Data", CAN.main, values)

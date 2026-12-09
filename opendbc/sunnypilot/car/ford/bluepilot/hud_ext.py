@@ -5,6 +5,7 @@ change, ACCDATA_3 at 5 Hz or on a change, with BP7's builders (bluepilot/fordcan
 distance-bar window, and on CAN FD the lane-change display (lane_change_ui.py). Settings come from
 CarControlSP.params.
 """
+from opendbc.bluepilot_lateral.core.strategy import status_on_0x417
 from opendbc.car.ford.values import CarControllerParams, FordFlags
 from opendbc.sunnypilot.car.ford.bluepilot import fordcan_ext
 from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import FORD_SAFETY_BP_LANE_CHANGE_UI, LANE_CHANGE_PARAMS, LaneChangeUi
@@ -21,12 +22,15 @@ BARS_WINDOW = 400  # frames the distance bars stay shown after a change (BP7: <=
 class HudExt:
   def __init__(self, CP):
     self.CP = CP
+    # the camera's Lane_Assist_Data1 reaches the module on this car (lka_ext.py): only then its lane graphic
+    self.camera_lka = bool(CP.flags & FordFlags.CANFD) or status_on_0x417(CP.carFw)
     self.main_on_last = False
     self.lkas_enabled_last = False
     self.steer_alert_last = False
     self.lead_distance_bars_last = None
     self.send_bars_last = False
     self.send_bars_ts_last = 0
+    self.ipma_copied_last = None
     self.lane_change_ui = LaneChangeUi()
     self.lane_change_ui_on = any(sc.safetyParam & FORD_SAFETY_BP_LANE_CHANGE_UI for sc in CP.safetyConfigs)
 
@@ -36,9 +40,12 @@ class HudExt:
     # the BlueCruise display is CAN FD only
     hands_free = bool(self.CP.flags & FordFlags.CANFD) and published_bool(CC_SP, "send_hands_free_cluster_msg", HUD_PARAMS)
 
+    # the camera's fields this copies, and its lane graphic while openpilot doesn't steer: sent again when they change
+    ipma_copied = tuple(CS.lkas_status_stock_values[s] for s in fordcan_ext.IPMA_COPIED + ("LaActvStats_D_Dsply",))
     send_ui = (self.main_on_last != main_on) or (self.lkas_enabled_last != CC.latActive) or (self.steer_alert_last != steer_alert)
-    if (frame % CarControllerParams.LKAS_UI_STEP) == 0 or send_ui:
-      can_sends.append(fordcan_ext.create_lkas_ui_msg(packer, CAN, steer_alert, hud_control, CS.lkas_status_stock_values))
+    if (frame % CarControllerParams.LKAS_UI_STEP) == 0 or send_ui or self.ipma_copied_last != ipma_copied:
+      can_sends.append(fordcan_ext.create_lkas_ui_msg(packer, CAN, steer_alert, hud_control, CS.lkas_status_stock_values,
+                                                      CC.latActive or not self.camera_lka))
 
     send_bars = False
     if hud_control.leadDistanceBars != self.lead_distance_bars_last:
@@ -58,6 +65,7 @@ class HudExt:
     self.main_on_last = main_on
     self.lkas_enabled_last = CC.latActive
     self.steer_alert_last = steer_alert
+    self.ipma_copied_last = ipma_copied
     self.lead_distance_bars_last = hud_control.leadDistanceBars
     self.send_bars_last = send_bars
 

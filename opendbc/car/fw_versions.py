@@ -251,6 +251,7 @@ def get_fw_versions_ordered(can_recv: CanRecvCallable, can_send: CanSendCallable
     # End BluePilot
     if len(matches) == 1:
       break
+    # End BluePilot
 
   return all_car_fw
 
