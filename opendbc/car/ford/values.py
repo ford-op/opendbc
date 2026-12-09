@@ -71,7 +71,7 @@ class Footnote(Enum):
   )
   # BluePilot
   NOT_DRIVEN = CarFootnote(
-    "Not driven yet: its steering module's receive and limits are from a model of the module.",
+    "Not driven yet.",
     Column.MODEL,
   )
 

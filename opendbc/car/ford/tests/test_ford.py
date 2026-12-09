@@ -575,8 +575,8 @@ class TestFordTron(unittest.TestCase):
 
   def test_other_canfd_platforms_as_main(self):
     # BluePilot: the change reaches no other platform: with a 16-byte camera dashcam only ("SecOC is unsupported"), with
-    # an 8-byte camera steered, parameter CANFD either way (equal to main on all 21 cells of the earlier executed
-    # blast radius: 7 platforms, the two logged 16-byte cameras and the 2025 one set to 8)
+    # an 8-byte camera steered, parameter CANFD either way (as on main, for all 7 platforms with each of these four
+    # camera fingerprints)
     for platform in self.OTHER_CANFD_PLATFORMS:
       for camera_fingerprint, dashcam in ((self.CAMERA_16, True), ({0x3d6: 16, 0x186: 8}, True), ({0x3d6: 8, 0x186: 16}, True),
                                           (self.CAMERA_8, False)):
