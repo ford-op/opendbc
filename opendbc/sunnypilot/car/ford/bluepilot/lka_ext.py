@@ -5,7 +5,7 @@ steering.
 Upstream sends its own all-zero Lane_Assist_Data1 at all times and the panda blocks the camera's, so the steering
 module never gets Ford's lane-keeping pushes or LDW, even with openpilot off. Here openpilot sends its frame only while
 it steers and until the module reports lane centering ended; otherwise the panda forwards the camera's (modes/ford.h
-ford_fwd_hook). What each rule rests on, executed on the 2021-23 F-150's ML3V-14D003-BD and the 2021 Explorer's
+ford_fwd_hook). What each rule rests on, confirmed on the 2021-23 F-150's ML3V-14D003-BD and the 2021 Explorer's
 L1MC-14D003-AL steering modules:
 - the frame from the engaging frame on, sent in that frame ahead of its steering message (the panda shuts the camera's
   out from the first active steering request): both modules refuse lane centering while their last Lane_Assist_Data1
