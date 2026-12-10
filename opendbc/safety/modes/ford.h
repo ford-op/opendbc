@@ -104,7 +104,8 @@ static const CurvatureSteeringLimits FORD_STEERING_LIMITS = {
   .max_steer_power = 0,               // disabled, Ford has no steed power signal
 };
 
-// BluePilot: the Ford 4-signal lateral checks, pinion angle_meas source and angle-mode state
+// BluePilot: firmware control's steering check, and BluePilot's own lateral's (classic/): its pinion angle_meas source
+// and angle-mode state
 // cppcheck-suppress misra-c2012-20.1; needs the Ford constants defined above
 #include "opendbc/bluepilot_lateral/safety/ford.h"
 
@@ -140,7 +141,7 @@ static void ford_rx_hook(const CANPacket_t *msg) {
     update_sample(&safety.curvature_state.meas, ROUND(current_curvature * FORD_STEERING_LIMITS.curvature_to_can));
   }
 
-  ford_bp_rx_hook(msg);  // BluePilot: pinion angle_meas source
+  ford_bpc_rx_hook(msg);  // BluePilot's own lateral: its pinion angle_meas source
 
   // Update gas pedal
   if (msg_matches(msg, FORD_EngVehicleSpThrottle, FORD_MAIN_BUS)) {
@@ -236,7 +237,7 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
 
-    ford_bp_lka_tx(msg);  // BluePilot: angle-mode state from the frame's unused bits
+    ford_bpc_lka_tx(msg);  // BluePilot's own lateral: angle-mode state from the frame's unused bits
   }
 
   // Safety check for LateralMotionControl action
@@ -249,8 +250,10 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     uint32_t raw_path_offset = GET_BYTES_BE(msg, 5, 2) >> 6;
 
     bool violation = false;
-    if (BP_HOST_STATE.lateral) {  // BluePilot: 4-signal lateral
+    if (BP_HOST_STATE.firmware) {  // BluePilot: firmware control's steering check
       violation = ford_bp_lmc_tx(false, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
+    } else if (BP_HOST_STATE.lateral) {  // BluePilot: its own lateral's steering check (classic/)
+      violation = ford_bpc_lmc_tx(false, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
     } else {
       // These signals are not yet tested with the current safety limits
       violation = (raw_curvature_rate != FORD_INACTIVE_CURVATURE_RATE) || (raw_path_angle != FORD_INACTIVE_PATH_ANGLE) || (raw_path_offset != FORD_INACTIVE_PATH_OFFSET);
@@ -276,8 +279,10 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     unsigned int raw_path_offset = GET_BYTES_BE(msg, 4, 2) & 0x3FFU;
 
     bool violation = false;
-    if (BP_HOST_STATE.lateral) {  // BluePilot: 4-signal lateral
+    if (BP_HOST_STATE.firmware) {  // BluePilot: firmware control's steering check
       violation = ford_bp_lmc_tx(true, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
+    } else if (BP_HOST_STATE.lateral) {  // BluePilot: its own lateral's steering check (classic/)
+      violation = ford_bpc_lmc_tx(true, raw_curvature, raw_curvature_rate, raw_path_offset, raw_path_angle, steer_control_enabled);
     } else {
       // These signals are not yet tested with the current safety limits
       violation = (raw_curvature_rate != FORD_CANFD_INACTIVE_CURVATURE_RATE) || (raw_path_angle != FORD_INACTIVE_PATH_ANGLE) || (raw_path_offset != FORD_INACTIVE_PATH_OFFSET);
@@ -316,7 +321,7 @@ static safety_config ford_init(uint16_t param) {
     FORD_COMMON_RX_CHECKS
   };
 
-  // BluePilot: enforced only while the pinion angle_meas source is on (ford_bp_init)
+  // BluePilot's own lateral: enforced only while its pinion angle_meas source is on (ford_bp_init)
   static const RxCheck ford_rx_checks_pinion[] = {
     FORD_COMMON_RX_CHECKS
     // StePinAn_No_Cs matches no Ford checksum pattern on real frames: integrity via counter (0-15) + quality flag + 100 Hz
@@ -365,7 +370,8 @@ static safety_config ford_init(uint16_t param) {
     ret = BUILD_SAFETY_CFG(ford_rx_checks, FORD_LONG_TX_MSGS);
   }
 
-  // BluePilot: SP safety param (BP lateral, pinion source); the pinion RX check applies only when it is consumed
+  // BluePilot: its startup bits (which check runs; BluePilot's own lateral's pinion source): the pinion RX check applies
+  // only when it is consumed
   if (ford_bp_init(safety_setup.current_safety_param_sp)) {
     SET_RX_CHECKS(ford_rx_checks_pinion, ret);
   }
