@@ -277,20 +277,43 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
         self.assertEqual(CC.bp_lka.status_read, expected)
         self.assertEqual(ford_state(CI).limit_status_0x417, expected)
 
+  def test_0x077_is_required_only_with_firmware_control(self):
+    """The brake module's compensated yaw rate (0x077) is a required message of the car state only when firmware control
+    was selected at car start (startup bit 6); otherwise the car state does not parse it, as before, and a Ford that
+    does not send it engages as before"""
+    from opendbc.car import Bus
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
+    for car in (CAR.FORD_F_150_MK14, CAR.FORD_MUSTANG_MACH_E_MK1):
+      for param_sp, required in ((0, False), (int(FordSafetyFlagsSP.BP_LATERAL), False),
+                                 (int(FordSafetyFlagsSP.BP_FIRMWARE), True)):
+        with self.subTest(car=str(car), param_sp=param_sp):
+          CP = CarInterface.get_non_essential_params(car)
+          CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+          CP_SP.safetyParam = param_sp
+          states = CarState.get_can_parsers(CP, CP_SP)[Bus.pt].message_states
+          self.assertEqual(required, 0x77 in states)
+          if required:
+            self.assertFalse(states[0x77].ignore_alive)
+
   def test_the_compensated_yaw_rate_is_read_from_0x077(self):
-    """The brake module's compensated yaw rate (0x077, deg/s on the wire), what every steering module run steers on, in
-    rad/s for the fallback's band (yaw_rate_meas): the last sample with a value, held over the power-up pattern (raw
-    0xFFE) and a late frame, as the panda holds its measurement (modes/ford.h), and 0 before any."""
+    """With firmware control selected: the brake module's compensated yaw rate (0x077, deg/s on the wire), what every
+    steering module run steers on, in rad/s for the band on its rows without path angle (yaw_rate_meas): the last sample
+    with a value, held over the power-up pattern (raw 0xFFE) and a late frame, as the panda holds its measurement
+    (modes/ford.h), and 0 before any."""
     import math
     from opendbc.can import CANPacker
     from opendbc.car import Bus
     from opendbc.car.can_definitions import CanData
     from opendbc.car.ford.interface import CarInterface
     from opendbc.car.ford.values import DBC
+    from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
     for car in (CAR.FORD_F_150_MK14, CAR.FORD_EXPLORER_MK6):
       with self.subTest(car=str(car)):
         CP = CarInterface.get_non_essential_params(car)
-        CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car))
+        CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+        CP_SP.safetyParam = int(FordSafetyFlagsSP.BP_FIRMWARE)
+        CI = CarInterface(CP, CP_SP)
         packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
         CI.update([(0, [])])
         self.assertEqual(ford_state(CI).yaw_rate_meas, 0.0)
@@ -314,7 +337,7 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
   def _sent(self, car, switched_off: bool, v: float = 25.0, yaw_offset: float = 0.0) -> list[float]:
     """comma's stock path of the car controller (no BluePilot lateral) for 1 s at v (25 m/s), a 0.002 1/m request on the
     measured curvature: the curvature on the wire at each steering frame. yaw_offset: what the restraints module's yaw
-    rate (0x091) reads over the truck's, which the compensated one (0x077) carries."""
+    rate (0x091, CarState.yawRate) reads over the truck's."""
     from opendbc.can import CANPacker, CANParser
     from opendbc.car import Bus, structs
     from opendbc.car.ford.carcontroller import CarController
@@ -333,8 +356,6 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
     class CS:
       out = structs.CarState(vEgo=v, vEgoRaw=v, yawRate=-request * v + yaw_offset,
                              cruiseState=structs.CarState.CruiseState(available=True)).as_reader()
-      yaw_rate_meas = -request * v
-      yaw_rate_meas_speeds = (v,)
       buttons_stock_values = {s: 0 for s in stub['Steering_Data_FD1'].sigs}
       acc_tja_status_stock_values = {s: 0 for s in stub['ACCDATA_3'].sigs}
       lkas_status_stock_values = {s: 0 for s in stub['IPMA_Data'].sigs}
@@ -352,17 +373,15 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
     self.assertEqual(len(sent), 20)
     return sent
 
-  def test_a_learnt_yaw_offset_does_not_hold_the_curve_back(self):
-    """A healthy truck whose brake module has learnt the restraints module's yaw offset:
-    0x091 reads 0.025 rad/s (the fleet's largest, the 2021 Explorer's) over the truck's yaw rate, 0x077 the truck's own.
-    The band around the measured curvature is on 0x077, as the panda's: at 11 m/s the 0.002 1/m request is on the wire,
-    where a band on 0x091 sat 0.0023 1/m off the truck and held a left curve short (0.0017 1/m) and pulled a straight
-    into a right one. Both offsets, both ways of the fallback."""
+  def test_the_band_is_on_the_restraints_modules_yaw_rate(self):
+    """comma's band around the measured curvature, as comma wrote it: on CarState.yawRate (0x091), as the panda's stock
+    check measures it. At 11 m/s with 0x091 reading 0.025 rad/s over the truck the band sits 0.00227 1/m off the
+    truck: the 0.002 1/m request is held at 0.00173 (offset +0.025) or pulled to 0.00227 (offset -0.025)"""
     for switched_off in (False, True):
-      for yaw_offset in (0.025, -0.025):
+      for yaw_offset, expected in ((0.025, 0.00173), (-0.025, 0.00227)):
         with self.subTest(switched_off=switched_off, yaw_offset=yaw_offset):
           sent = self._sent(CAR.FORD_EXPLORER_MK6, switched_off, v=11.0, yaw_offset=yaw_offset)
-          self.assertAlmostEqual(sent[-1], 0.002, delta=2e-5)
+          self.assertAlmostEqual(sent[-1], expected, delta=2e-5)
 
   def test_with_bluepilot_lateral_switched_off_it_is_commas_code(self):
     """"Disable BP Lateral Control" on: comma's stock car controller as comma wrote it, its smoothing included, on the
