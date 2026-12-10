@@ -113,23 +113,6 @@ static const CurvatureSteeringLimits FORD_STEERING_LIMITS = {
   .max_steer_power = 0,               // disabled, Ford has no steed power signal
 };
 
-// BluePilot: a speed mismatch ends sunnypilot's lateral-only engagement (MADS) too, as comma's check ends controls_allowed.
-// comma's speed_mismatch_check clears only controls_allowed, and every Ford steering check also allows steering on
-// controls_allowed_lateral, so under MADS a wrong 0x415 held a sender only to the cap at that wrong speed. The threshold
-// is comma's (MAX_SPEED_DELTA in speed_mismatch_check). sunnypilot has no reason for it; MADS_DISENGAGE_REASON_LAG,
-// which safety_tick gives with controls_allowed when a safety message lags, is the nearest, and no reason but the brake's
-// changes what the exit does. The driver engages again as after any MADS exit.
-//
-static void ford_speed_mismatch_check(void) {
-  speed_mismatch_check(vehicle_speed_ms(safety.vehicle_speed_2.values[0]));
-  // comma's limit, compared as comma's check compares it: in vehicle_speed's integer units, so both end at the same delta
-  const int FORD_MAX_SPEED_DELTA = 2 * (int)VEHICLE_SPEED_FACTOR;  // 2 m/s
-  const int speed_delta = safety.vehicle_speed_2.values[0] - safety.vehicle_speed.values[0];
-  if (safety_max_limit_check(speed_delta, FORD_MAX_SPEED_DELTA, -FORD_MAX_SPEED_DELTA)) {
-    mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
-  }
-}
-
 // BluePilot: comma's stock check for the stock controller ("Disable BP Lateral Control"). The controller restarts
 // from zero whenever lateral control isn't allowed, and the check (before upstream's safety layout) from the measured
 // curvature (inactive_curvature_is_zero unset), so engaging in a curve had frames refused until the two met. While
@@ -138,7 +121,6 @@ static void ford_speed_mismatch_check(void) {
 // measured curvature, and a restart from zero (upstream's check now restarts from zero after every refused frame)
 // would refuse every frame to the end of the curve.
 static bool ford_stock_curvature_checks(int desired_curvature, bool steer_control_enabled) {
-  ford_speed_mismatch_check();  // before comma's check reads whether lateral control is allowed
   bool violation = steer_curvature_cmd_checks(desired_curvature, 0, steer_control_enabled, FORD_STEERING_LIMITS);
   if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
     safety.curvature_state.desired_last = 0;
@@ -191,9 +173,9 @@ static bool ford_fwd_hook(int bus_num, int addr) {
   return block_msg;
 }
 
-// BluePilot: its steering check, with the mismatch check above (lateral_declarations.h, host bindings), and comma's band
-// on its rows without path angle: this mode measures the curvature on 0x077, the yaw the steering module steers on
-#define BP_HOST_SPEED_MISMATCH_CHECK() ford_speed_mismatch_check()
+// BluePilot: its steering check, with comma's band on its rows without path angle (lateral_declarations.h, host
+// bindings): this mode measures the curvature on 0x077, the yaw the steering module steers on. Its speed mismatch check
+// is the library's default, comma's speed_mismatch_check
 #define BP_HOST_CURVATURE_BAND_LIMITS FORD_STEERING_LIMITS
 // cppcheck-suppress misra-c2012-20.1; needs the Ford constants defined above
 #include "opendbc/bluepilot_lateral/safety/ford.h"

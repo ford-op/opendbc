@@ -368,9 +368,9 @@ class TestFordSafetyBase(common.CarSafetyTest):
         within_delta = common.speeds_within_delta(speed, speed_2)
         self.assertEqual(self.safety.get_controls_allowed(), within_delta)
 
-  def test_speed_mismatch_ends_lateral_only_engagement(self):
-    # BluePilot: under sunnypilot's lateral-only engagement (MADS) a speed mismatch ends lateral control too, at comma's
-    # threshold, as comma's check ends controls_allowed (modes/ford.h ford_speed_mismatch_check)
+  def test_speed_mismatch_leaves_lateral_only_engagement(self):
+    # BluePilot: a speed mismatch does what comma's check does, on every Ford check: it ends controls_allowed
+    # (test_rx_hook_speed_mismatch) and leaves sunnypilot's lateral-only engagement (MADS) as it is
     self.safety.set_mads_params(True, False, False)
     for speed in np.arange(0, 40, 0.5):
       for speed_delta in np.arange(-5, 5, 0.1):
@@ -381,8 +381,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.safety.set_controls_allowed_lateral(True)
         self._tx(self._lat_ctl_msg(True, 0, 0, 0, 0))
 
-        within_delta = common.speeds_within_delta(speed, speed_2)
-        self.assertEqual(self.safety.get_controls_allowed_lateral(), within_delta)
+        self.assertTrue(self.safety.get_controls_allowed_lateral())
 
   def test_angle_measurements(self):
     """Tests rx hook correctly parses the curvature measurement from the vehicle speed and compensated yaw rate"""

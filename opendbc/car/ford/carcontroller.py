@@ -104,9 +104,9 @@ class CarController(CarControllerBase):
       can_sends.extend(lat_sends)
     elif (self.frame % CarControllerParams.STEER_STEP) == 0:
       # BluePilot: with sunnypilot's MADS on, lateral-only or with openpilot engaged too, the stock path stops asking once
-      # the panda withdraws lateral control, as the BluePilot path does: a speed mismatch ends it on the panda about 2 s
-      # before the host's alert ends latActive, and the refused frames meanwhile are a gap the module times out on
-      # (LJ9C-GA, confirmed: 1 s, then 5 s to come back). With MADS off it is comma's controller, unchanged (lateral-only
+      # the panda withdraws lateral control (a MADS exit there, such as safety_tick's on a lagging safety message), as
+      # the BluePilot path does: the refused frames until the host's own latActive ends are a gap the module times out
+      # on (LJ9C-GA, confirmed: 1 s, then 5 s to come back). With MADS off it is comma's controller, unchanged (lateral-only
       # engagement is MADS's, so not CC.enabled means MADS). MADS on is the bit the panda was configured with
       # (CarParams.alternativeExperience, card's snapshot of the setting), not the host's own later read of it
       mads = bool(self.CP.alternativeExperience & ALTERNATIVE_EXPERIENCE.ENABLE_MADS)
