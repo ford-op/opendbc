@@ -88,6 +88,8 @@ def can_messages(CP) -> tuple[list, list]:
   # a 1 Hz message the camera can burst at 11-21 Hz: left to learn its rate, the parser can learn a short timeout
   # from a burst and drop CAN validity every second (BluePilotDev/bluepilot#287)
   cam.append(("IPMA_Data", 1))
+  # the camera's Lane_Assist_Data1 (lka_ext.py copies its LDW intensity and idle LDW state): optional
+  cam.append(("Lane_Assist_Data1", float('nan')))
   # what the CAN FD reads below need, required at BP7's frequencies
   if _canfd_automatic(CP):
     # BP7 still requires PowertrainData_10 on every automatic but the Edge, though CAN FD no longer reads it
