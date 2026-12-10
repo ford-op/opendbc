@@ -443,7 +443,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
     """BluePilot, firmware control: a healthy truck whose brake module has learnt the restraints module's yaw offset:
     0x091 reads the truck's yaw rate plus the offset, 0x077 the truck's own, which the steering module steers on.
     Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
-    brake module can learn (up to its clamp, 0.1745 rad/s: yaw-band 19.8.2), and the band still holds the command to
+    brake module can learn (up to its clamp, 0.1745 rad/s), and the band still holds the command to
     0x077: a command 0.0025 1/m beside it is refused. On a band measured on 0x091 the fleet's 0.025 rad/s alone moved
     the band 0.0023 1/m at 11 m/s, and the curve or the straight was refused. Without firmware control the band is
     0x091's, as before (test_measured_on_0x077_only_with_firmware_control)"""
