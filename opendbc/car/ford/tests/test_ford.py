@@ -280,11 +280,11 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
   def test_0x077_is_required_only_with_firmware_control(self):
     """The brake module's compensated yaw rate (0x077) is a required message of the car state only when firmware control
     was selected at car start (startup bit 6); otherwise the car state does not parse it, as before, and a Ford that
-    does not send it engages as before"""
+    does not send it engages as before. The 16-byte (TRON) platforms the same"""
     from opendbc.car import Bus
     from opendbc.car.ford.interface import CarInterface
     from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
-    for car in (CAR.FORD_F_150_MK14, CAR.FORD_MUSTANG_MACH_E_MK1):
+    for car in (CAR.FORD_F_150_MK14, CAR.FORD_MUSTANG_MACH_E_MK1, CAR.FORD_F_150_MK14_5, CAR.FORD_EXPLORER_MK6_5):
       for param_sp, required in ((0, False), (int(FordSafetyFlagsSP.BP_LATERAL), False),
                                  (int(FordSafetyFlagsSP.BP_FIRMWARE), True)):
         with self.subTest(car=str(car), param_sp=param_sp):

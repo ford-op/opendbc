@@ -514,18 +514,25 @@ static safety_config ford_init(uint16_t param) {
 
   // the 16-byte Fords (TRON): these are 16 bytes with the DBC payload in bytes 0-7, only Yaw_Data_FD1 and Steering_Data_FD1
   // are still 8 bytes (each length in the steering modules' CAN-interface records, RL14-14D003-AC, V1MC-14D003-AA and
-  // R1MC-14D003-AH, and the 2025 Explorer's ABS R1MC-2D053-AS; on both logged 2024+ F-150s). BrakeSnData_3 as the common
-  // checks have it, and the module's lane-centering status as ford_canfd_rx_checks has it, both at 16
+  // R1MC-14D003-AH, and the 2025 Explorer's ABS R1MC-2D053-AS; on both logged 2024+ F-150s). The module's lane-centering
+  // status as ford_canfd_rx_checks has it, at 16; with firmware control BrakeSnData_3 as FORD_FIRMWARE_RX_CHECK has it,
+  // at 16
+  #define FORD_TRON_RX_CHECKS \
+    {.msg = {{FORD_BrakeSysFeatures, 0, 16, 50U, .max_counter = 15U}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngVehicleSpThrottle2, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngBrakeData, 0, 16, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngVehicleSpThrottle, 0, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_DesiredTorqBrk, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Steering_Data_FD1, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 16, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+
   static const RxCheck ford_tron_rx_checks[] = {
-    {.msg = {{FORD_BrakeSysFeatures, 0, 16, 50U, .max_counter = 15U}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngVehicleSpThrottle2, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}},
+    FORD_TRON_RX_CHECKS
+  };
+  static const RxCheck ford_tron_firmware_rx_checks[] = {
+    FORD_TRON_RX_CHECKS
     {.msg = {{FORD_BrakeSnData_3, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngBrakeData, 0, 16, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngVehicleSpThrottle, 0, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_DesiredTorqBrk, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Steering_Data_FD1, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 16, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
   // the lane messages are 16 bytes too, ACCDATA_3 and IPMA_Data stay the camera's; the camera's Lane_Assist_Data1 is
@@ -624,6 +631,11 @@ static safety_config ford_init(uint16_t param) {
   } else if (BP_HOST_STATE.firmware) {  // BluePilot: firmware control (never with the pinion source)
     if (ford_canfd) {
       SET_RX_CHECKS(ford_canfd_firmware_rx_checks, ret);
+#ifdef ALLOW_DEBUG
+      if (GET_FLAG(param, FORD_PARAM_TRON)) {
+        SET_RX_CHECKS(ford_tron_firmware_rx_checks, ret);
+      }
+#endif
     } else if (ford_status_417) {
       SET_RX_CHECKS(ford_status_417_firmware_rx_checks, ret);
     } else {

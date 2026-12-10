@@ -918,10 +918,12 @@ class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
     self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
 
   def test_rx_lengths(self):
-    # the RX checks only see a message at its own length
-    msgs = (self._speed_msg(0), self._speed_msg_2(0), self._yaw_rate_msg(0, 0), self._yaw_rate_comp_msg(0, 0),
+    # the RX checks only see a message at its own length; BrakeSnData_3 is one only with firmware control
+    msgs = (self._speed_msg(0), self._speed_msg_2(0), self._yaw_rate_msg(0, 0),
             self._user_brake_msg(False), self._user_gas_msg(0), self._vehicle_moving_msg(0),
             self._acc_button_msg(Buttons.CANCEL, 0), self._lc_status_msg(1))
+    if self._firmware_control:
+      msgs += (self._yaw_rate_comp_msg(0, 0),)
     for wrong in (None, *msgs):
       self._reset_safety_hooks()
       for msg in msgs:

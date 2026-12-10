@@ -9,6 +9,7 @@ import unittest
 from opendbc.can import CANPacker
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
 
 PARAM_CANFD_TRON = 6
 SIXTEEN = ("BrakeSysFeatures", "EngVehicleSpThrottle2", "EngBrakeData", "EngVehicleSpThrottle", "DesiredTorqBrk",
@@ -20,6 +21,13 @@ class TestFordSixteenByteMode(unittest.TestCase):
   def setUp(self):
     self.packer = CANPacker("ford_lincoln_base_pt")
     self.safety = libsafety_py.libsafety
+    self._start(0)
+
+  def tearDown(self):
+    self.safety.set_current_safety_param_sp(0)
+
+  def _start(self, param_sp: int):
+    self.safety.set_current_safety_param_sp(param_sp)
     self.safety.set_safety_hooks(CarParams.SafetyModel.ford, PARAM_CANFD_TRON)
     self.safety.init_tests()
 
@@ -27,8 +35,10 @@ class TestFordSixteenByteMode(unittest.TestCase):
     addr, dat, bus = self.packer.make_can_msg(name, 0, values or {})
     return libsafety_py.make_CANPacket(addr, bus, bytes(dat[:8]).ljust(length, b"\x00"))
 
-  def _receive_bus(self):
+  def _receive_bus(self, skip: str = ""):
     for name in SIXTEEN:
+      if name == skip:
+        continue
       values = {"Veh_V_ActlBrk": 72., "VehVActlBrk_D_Qf": 3} if name == "BrakeSysFeatures" else \
                {"Veh_V_ActlEng": 72., "VehVActlEng_D_Qf": 3} if name == "EngVehicleSpThrottle2" else {}
       self.safety.safety_rx_hook(self._msg(name, 16, values))
@@ -38,6 +48,18 @@ class TestFordSixteenByteMode(unittest.TestCase):
   def test_the_16_byte_receive_checks_are_valid(self):
     self._receive_bus()
     self.assertTrue(self.safety.safety_config_valid())
+
+  def test_0x077_is_a_receive_check_only_with_firmware_control(self):
+    # BluePilot: the brake module's compensated yaw rate (BrakeSnData_3, 0x077) is required, at 16 bytes, only with
+    # firmware control selected at car start (startup bit 6); without it (stock, or BluePilot's own lateral) the bus is
+    # valid without it, as on every other Ford
+    for param_sp, required in ((0, False), (int(FordSafetyFlagsSP.BP_LATERAL), False), (int(FordSafetyFlagsSP.BP_FIRMWARE), True)):
+      with self.subTest(param_sp=param_sp):
+        self._start(param_sp)
+        self._receive_bus(skip="BrakeSnData_3")
+        self.assertEqual(not required, self.safety.safety_config_valid())
+        self._receive_bus()
+        self.assertTrue(self.safety.safety_config_valid())
 
   def test_a_16_byte_steering_frame_with_a_zero_tail_is_let_through(self):
     self._receive_bus()
