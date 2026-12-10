@@ -160,7 +160,10 @@ jobs:
         }
         rc=0; wait_required || rc=$?
         case $rc in
-          0) gh pr merge "$PR" -R "$REPO" --merge --match-head-commit "$UP"
+          # --admin: the ruleset on bp-opendbc wants a PR up to date with its base, and this PR's head is the mirror
+          # itself, which never holds bp-opendbc's own commits. The sync App is on that ruleset's bypass list; the
+          # required checks were waited for just above
+          0) gh pr merge "$PR" -R "$REPO" --merge --admin --match-head-commit "$UP"
              echo "merged #$PR with a merge commit" ;;
           1) echo "::error::#$PR: a required check failed; it stays open"; exit 1 ;;
           2) echo "::notice::#$PR: required checks still running after 50 minutes; the next night's run tries again" ;;
