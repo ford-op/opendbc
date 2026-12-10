@@ -9,11 +9,12 @@ from opendbc.car.lateral import MAX_LATERAL_ACCEL, MAX_LATERAL_JERK
 from opendbc.car.ford.values import FordSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import FORD_SAFETY_BP_STATUS_417, FORD_SAFETY_BP_STOCK_LONG
+from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
 
 MSG_BrakeSysFeatures = 0x415       # RX from ABS, for vehicle speed
 MSG_EngVehicleSpThrottle2 = 0x202  # RX from PCM, for second vehicle speed
 MSG_Yaw_Data_FD1 = 0x91            # RX from RCM, for yaw rate
-MSG_BrakeSnData_3 = 0x77           # RX from ABS, for compensated yaw rate (the curvature measurement)
+MSG_BrakeSnData_3 = 0x77           # RX from ABS, for compensated yaw rate (firmware control's curvature measurement)
 MSG_Steering_Data_FD1 = 0x083      # TX by OP, various driver switches and LKAS/CC buttons
 MSG_ACCDATA = 0x186                # TX by OP, ACC controls
 MSG_ACCDATA_3 = 0x18A              # TX by OP, ACC/TJA user interface
@@ -89,11 +90,19 @@ class TestFordSafetyBase(common.CarSafetyTest):
       self._rx(self._speed_msg(speed))
       self._rx(self._speed_msg_2(speed))
       self._rx(self._yaw_rate_msg(curvature, speed))
-      self._rx(self._yaw_rate_comp_msg(curvature, speed))
-    # BluePilot: VehYawComp_W_Actl's 0.00064 rad/s steps cannot express every curvature these tests command against, and
-    # its decoding is test_angle_measurements': hold the measurement at the exact curvature
-    curvature_can = round(curvature * self.DEG_TO_CAN)
-    self.safety.set_curvature_meas(curvature_can, curvature_can)
+    if self._firmware_control:
+      # BluePilot: firmware control measures on 0x077, whose 0.00064 rad/s steps cannot express every curvature these
+      # tests command against, and its decoding is test_angle_measurements': hold the measurement at the exact curvature
+      for _ in range(6):
+        self._rx(self._yaw_rate_comp_msg(curvature, speed))
+      curvature_can = round(curvature * self.DEG_TO_CAN)
+      self.safety.set_curvature_meas(curvature_can, curvature_can)
+
+  @property
+  def _firmware_control(self) -> bool:
+    """BluePilot: firmware control was selected at car start (startup bit 6): the panda measures the curvature on 0x077
+    and requires it"""
+    return bool(self._safety_param_sp & FordSafetyFlagsSP.BP_FIRMWARE)
 
   # Driver brake pedal
   def _user_brake_msg(self, brake: bool):
@@ -126,7 +135,8 @@ class TestFordSafetyBase(common.CarSafetyTest):
     "BrakeSysFeatures": {"VehVActlBrk_D_Qf": (3,)},
     "EngVehicleSpThrottle2": {"VehVActlEng_D_Qf": (3,)},
     "Yaw_Data_FD1": {"VehYawWActl_D_Qf": (3,)},
-    # BluePilot: no quality flag signal, its no-value patterns are the flag (test_yaw_rate_comp_no_value)
+    # BluePilot: a receive check with firmware control only; no quality flag signal, its no-value patterns are the flag
+    # (test_yaw_rate_comp_no_value)
     "BrakeSnData_3": {},
   }
 
@@ -384,7 +394,29 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.assertTrue(self.safety.get_controls_allowed_lateral())
 
   def test_angle_measurements(self):
-    """Tests rx hook correctly parses the curvature measurement from the vehicle speed and compensated yaw rate"""
+    """Tests rx hook correctly parses the curvature measurement from the vehicle speed and yaw rate"""
+    if self._firmware_control:  # BluePilot: firmware control measures on the compensated yaw rate
+      self._angle_measurements_comp()
+      return
+    for speed in np.arange(0.5, 40, 0.5):
+      for curvature in np.arange(0, self.MAX_CURVATURE * 2, 2e-3):
+        self._rx(self._speed_msg(speed))
+        for c in (curvature, -curvature, 0, 0, 0, 0):
+          self._rx(self._yaw_rate_msg(c, speed))
+
+        self.assertEqual(self.safety.get_curvature_meas_min(), round(-curvature * self.DEG_TO_CAN))
+        self.assertEqual(self.safety.get_curvature_meas_max(), round(curvature * self.DEG_TO_CAN))
+
+        self._rx(self._yaw_rate_msg(0, speed))
+        self.assertEqual(self.safety.get_curvature_meas_min(), round(-curvature * self.DEG_TO_CAN))
+        self.assertEqual(self.safety.get_curvature_meas_max(), 0)
+
+        self._rx(self._yaw_rate_msg(0, speed))
+        self.assertEqual(self.safety.get_curvature_meas_min(), 0)
+        self.assertEqual(self.safety.get_curvature_meas_max(), 0)
+
+  def _angle_measurements_comp(self):
+    """BluePilot: with firmware control, the curvature measurement from the vehicle speed and compensated yaw rate"""
     for speed in np.arange(0.5, 40, 0.5):
       for curvature in np.arange(0, self.MAX_CURVATURE * 2, 2e-3):
         if curvature * speed > 1.3:  # VehYawComp_W_Actl's range is +-75 deg/s
@@ -408,12 +440,15 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.assertAlmostEqual(self.safety.get_curvature_meas_max(), zero, delta=1)
 
   def test_learnt_yaw_offset(self):
-    """BluePilot: a healthy truck whose brake module has learnt the restraints module's yaw offset: 0x091 reads the truck's yaw rate plus the offset,
-    0x077 the truck's own, which the steering module steers
-    on. Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
+    """BluePilot, firmware control: a healthy truck whose brake module has learnt the restraints module's yaw offset:
+    0x091 reads the truck's yaw rate plus the offset, 0x077 the truck's own, which the steering module steers on.
+    Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
     brake module can learn (up to its clamp, 0.1745 rad/s: yaw-band 19.8.2), and the band still holds the command to
     0x077: a command 0.0025 1/m beside it is refused. On a band measured on 0x091 the fleet's 0.025 rad/s alone moved
-    the band 0.0023 1/m at 11 m/s, and the curve or the straight was refused."""
+    the band 0.0023 1/m at 11 m/s, and the curve or the straight was refused. Without firmware control the band is
+    0x091's, as before (test_measured_on_0x077_only_with_firmware_control)"""
+    if not self._firmware_control:
+      return
     for speed in (11., 15., 25.):
       for offset in (-0.1745, -0.05, -0.025, 0.025, 0.05, 0.1745):
         for curvature in (0.003, 0., -0.003):
@@ -428,9 +463,27 @@ class TestFordSafetyBase(common.CarSafetyTest):
               self._set_prev_desired_angle(curvature + beside)
               self.assertEqual(beside == 0., self._tx(self._lat_ctl_msg(True, 0, 0, curvature + beside, 0)))
 
+  def test_measured_on_0x077_only_with_firmware_control(self):
+    """BluePilot: the curvature is measured on the compensated yaw rate (0x077) only with firmware control selected at
+    car start (startup bit 6). Without it (stock, or BluePilot's own lateral) it is measured on the restraints module's
+    yaw rate (0x091), as before, and 0x077 moves nothing"""
+    for param_sp in (0, int(FordSafetyFlagsSP.BP_LATERAL), int(FordSafetyFlagsSP.BP_FIRMWARE)):
+      with self.subTest(param_sp=param_sp):
+        self._safety_param_sp = param_sp
+        self._reset_safety_hooks()
+        for _ in range(6):
+          self._rx(self._speed_msg(20.))
+          self._rx(self._yaw_rate_msg(0.002, 20.))
+          self._rx(self._yaw_rate_comp_msg(-0.002, 20.))
+        expected = self._comp_curvature_can(-0.002 * 20., 20.) if self._firmware_control else 100
+        self.assertEqual(self.safety.get_curvature_meas_min(), expected)
+        self.assertEqual(self.safety.get_curvature_meas_max(), expected)
+
   def test_yaw_rate_raw_not_measured(self):
-    """BluePilot: the restraints module's yaw rate (0x091) keeps every receive check it has but no longer moves the
-    curvature measurement"""
+    """BluePilot, firmware control: the restraints module's yaw rate (0x091) keeps every receive check it has but no
+    longer moves the curvature measurement"""
+    if not self._firmware_control:
+      return
     for speed in (5., 20.):
       self._reset_curvature_measurement(0, speed)
       for _ in range(6):
@@ -439,34 +492,38 @@ class TestFordSafetyBase(common.CarSafetyTest):
       self.assertEqual(self.safety.get_curvature_meas_max(), 0)
 
   def test_yaw_rate_comp_no_value(self):
-    """BluePilot: the brake module's no-value patterns on the compensated yaw rate (raw 0xFFE while it starts, 0xFFF when
-    0x091 fails its checks) are an invalid message, as the steering module treats the first,
-    and do not move the measurement"""
+    """BluePilot: with firmware control, the brake module's no-value patterns on the compensated yaw rate (raw 0xFFE
+    while it starts, 0xFFF when 0x091 fails its checks) are an invalid message, as the steering module treats the
+    first, and do not move the measurement. Without it 0x077 is not a receive check: no frame of it ends controls"""
     for no_value in (0, 0xFFD, 0xFFE, 0xFFF):
       with self.subTest(no_value=no_value):
         self._reset_curvature_measurement(0.001, 20.)
         self.safety.set_controls_allowed(True)
-        valid = no_value < 0xFFE
+        valid = no_value < 0xFFE or not self._firmware_control
         self.assertEqual(valid, self._rx(self._yaw_rate_comp_msg(0.001, 20., no_value=no_value)))
         self.assertEqual(valid, self.safety.get_controls_allowed())
-        if not valid:
+        if not valid or not self._firmware_control:
           self.assertEqual(self.safety.get_curvature_meas_min(), 50)
           self.assertEqual(self.safety.get_curvature_meas_max(), 50)
 
   def test_yaw_rates_must_keep_coming(self):
-    """BluePilot: controls end when either yaw rate stops for 1 s, the compensated one (0x077, the measurement) or the
-    restraints module's (0x091, which the brake module forms 0x077 from); every other receive check is current"""
-    for addr in (MSG_BrakeSnData_3, MSG_Yaw_Data_FD1, None):
-      with self.subTest(addr=addr):
-        self._reset_safety_hooks()
-        self.safety.set_timer(0)
-        if addr is not None:
-          self._rx(self._yaw_rate_comp_msg(0, 0) if addr == MSG_BrakeSnData_3 else self._yaw_rate_msg(0, 0))
-        self.safety.set_timer(int(1.5e6))
-        self.safety.set_unseen_rx_checks_valid()  # every other receive check seen now
-        self.safety.set_controls_allowed(True)
-        self.safety.safety_tick()
-        self.assertEqual(addr is None, self.safety.get_controls_allowed())
+    """BluePilot: controls end when the restraints module's yaw rate (0x091) stops for 1 s; with firmware control
+    selected at car start, also when the compensated one (0x077, its measurement) does. Without it a Ford that never
+    sends 0x077 keeps controls, as before. Every other receive check is current"""
+    for param_sp in (0, int(FordSafetyFlagsSP.BP_LATERAL), int(FordSafetyFlagsSP.BP_FIRMWARE)):
+      for addr in (MSG_BrakeSnData_3, MSG_Yaw_Data_FD1, None):
+        with self.subTest(param_sp=param_sp, addr=addr):
+          self._safety_param_sp = param_sp
+          self._reset_safety_hooks()
+          self.safety.set_timer(0)
+          if addr is not None:
+            self._rx(self._yaw_rate_comp_msg(0, 0) if addr == MSG_BrakeSnData_3 else self._yaw_rate_msg(0, 0))
+          self.safety.set_timer(int(1.5e6))
+          self.safety.set_unseen_rx_checks_valid()  # every other receive check seen now
+          self.safety.set_controls_allowed(True)
+          self.safety.safety_tick()
+          stopped = addr == MSG_Yaw_Data_FD1 or (addr == MSG_BrakeSnData_3 and self._firmware_control)
+          self.assertEqual(not stopped, self.safety.get_controls_allowed())
 
   def test_max_lateral_acceleration(self):
     # Ford CAN FD can achieve a higher max lateral acceleration than CAN so we limit curvature based on speed

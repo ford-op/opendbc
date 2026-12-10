@@ -121,13 +121,11 @@ class CarController(CarControllerBase):
         apply_curvature = actuators.curvature
 
       # apply rate limits, curvature error limit, and clip to signal range
-      # BluePilot: on the compensated yaw rate (0x077), the one the PSCM steers on and the panda measures (modes/ford.h),
-      # over each speed the panda can have divided it by (CarState.yaw_rate_meas_speeds): the band is where all agree
-      currents = [-CS.yaw_rate_meas / max(v, 0.1) for v in CS.yaw_rate_meas_speeds]
+      current_curvature = -CS.out.yawRate / max(CS.out.vEgoRaw, 0.1)
       # No blending at low speed due to lack of torque wind-up and inaccurate current curvature
       if CS.out.vEgoRaw > 9:
-        apply_curvature = float(np.clip(apply_curvature, max(currents) - CarControllerParams.CURVATURE_ERROR,
-                                        min(currents) + CarControllerParams.CURVATURE_ERROR))
+        apply_curvature = float(np.clip(apply_curvature, current_curvature - CarControllerParams.CURVATURE_ERROR,
+                                        current_curvature + CarControllerParams.CURVATURE_ERROR))
       apply_curvature = CarControllerParams.CURVATURE_LIMITS.apply_limits(apply_curvature, self.apply_curvature_last, CS.out.vEgoRaw,
                                                                           0., lat_active, CarControllerParams.STEER_STEP)
       self.apply_curvature_last = apply_curvature
