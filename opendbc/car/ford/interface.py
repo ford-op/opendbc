@@ -8,11 +8,9 @@ from opendbc.car.ford.carcontroller import CarController
 from opendbc.car.ford.carstate import CarState
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.radar_interface import RadarInterface
-from opendbc.car.ford.values import CAR, CarControllerParams, DBC, Ecu, FordFlags, RADAR, FordSafetyFlags, PCM_ACCEL_LIMIT, \
-                                    PCM_ACCEL_LIMIT_BELOW_SET, PCM_ACCEL_LIMIT_BY_SPEED, PCM_ACCEL_LIMIT_SET_SPEEDS, PCM_ACCEL_LIMIT_SPEEDS
+from opendbc.car.ford.values import CarControllerParams, DBC, Ecu, FordFlags, RADAR, FordSafetyFlags
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import apply_ford_ext_params, apply_ford_ext_params_sp
-from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import fork_brake_floor  # BluePilot (bp-full)
 
 TransmissionType = structs.CarParams.TransmissionType
 
@@ -27,19 +25,6 @@ STEERING_ADDRS = (0x3D3, 0x3D6)  # LateralMotionControl, LateralMotionControl2
 # at every steering frame on a row with path angle; on every other Ford nobody takes them, and the list must not grow
 STEERING_RETURNS_KEPT = round(1 / (DT_CTRL * CarControllerParams.STEER_STEP))
 
-
-def get_pcm_accel_limit(v_ego: float, set_speed: float) -> float:
-  """The most acceleration the F-150's PCM passes on while cruise is active, m/s^2, at speed v_ego and set speed
-  set_speed, both m/s, as the upper limit of the PID's command. More than 40 km/h below the set speed it is the limit
-  by speed alone; above the set speed it is 0"""
-  v_kph, set_kph = v_ego * CV.MS_TO_KPH, set_speed * CV.MS_TO_KPH
-  limit = float(np.interp(v_kph, PCM_ACCEL_LIMIT_SPEEDS, PCM_ACCEL_LIMIT_BY_SPEED))
-  if set_kph - v_kph <= PCM_ACCEL_LIMIT_BELOW_SET[-1]:
-    limits = [np.interp(set_kph - v_kph, PCM_ACCEL_LIMIT_BELOW_SET, row) for row in PCM_ACCEL_LIMIT]
-    limit = min(limit, float(np.interp(set_kph, PCM_ACCEL_LIMIT_SET_SPEEDS, limits)))
-  # the limit is on propulsion only: above its set speed the PCM coasts the car back, it does not brake. Zero keeps the
-  # PID from winding up there and leaves how hard to brake to the planner
-  return float(np.clip(limit, 0.0, CarControllerParams.ACCEL_MAX))
 
 class CarInterface(CarInterfaceBase):
   CarState = CarState
@@ -70,9 +55,6 @@ class CarInterface(CarInterfaceBase):
   def get_pid_accel_limits(CP, CP_SP, current_speed, cruise_speed):
     # PCM doesn't allow acceleration near cruise_speed,
     # so limit limits of pid to prevent windup
-    if CP.carFingerprint == CAR.FORD_F_150_MK14:
-      # BluePilot (bp-full): braking to the ABS's floor by speed (core: CarControllerParams.ACCEL_MIN)
-      return fork_brake_floor(current_speed), get_pcm_accel_limit(current_speed, cruise_speed)
     ACCEL_MAX_VALS = [CarControllerParams.ACCEL_MAX, 0.2]
     ACCEL_MAX_BP = [cruise_speed - 2., cruise_speed - .4]
     return CarControllerParams.ACCEL_MIN, np.interp(current_speed, ACCEL_MAX_BP, ACCEL_MAX_VALS)
@@ -161,11 +143,11 @@ class CarInterface(CarInterfaceBase):
     ret.centerToFront = ret.wheelbase * 0.44
 
     # BluePilot: the alpha toggle decides openpilot longitudinal vs stock ACC on every Ford but the 16-byte (TRON) platforms
-    apply_ford_ext_params(ret, alpha_long, fingerprint, car_fw)
+    apply_ford_ext_params(ret, alpha_long, fingerprint)
     return ret
 
   @staticmethod
   def _get_params_sp(stock_cp: structs.CarParams, ret: structs.CarParamsSP, candidate, fingerprint: dict[int, dict[int, int]],
                      car_fw: list[structs.CarParams.CarFw], alpha_long: bool, is_release_sp: bool, docs: bool) -> structs.CarParamsSP:
-    apply_ford_ext_params_sp(ret, stock_cp)  # BluePilot (bp-full): every Ford but the 16-byte (TRON) platforms ICBM-available; set-speed stepping
+    apply_ford_ext_params_sp(ret, stock_cp)  # BluePilot (bp-full): every Ford but the 16-byte (TRON) platforms ICBM-available
     return ret

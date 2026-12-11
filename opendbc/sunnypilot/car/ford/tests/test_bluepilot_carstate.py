@@ -207,6 +207,23 @@ class TestCanSetSpeedUnit(unittest.TestCase):
     self.assertAlmostEqual(self._set_speed(metric_units=0, ipma_unit=1), 44.704, places=3)  # 100 mph
 
 
+class TestIpmaDataBurst(unittest.TestCase):
+  """BluePilotDev/bluepilot#287: the camera sends IPMA_Data at 1 Hz but can burst it at 11-21 Hz. A parser left to
+  learn its rate from a startup burst times it out under 1 s, and CAN validity drops every second after."""
+  def test_startup_burst_then_1hz_stays_valid(self):
+    for car in (CAR.FORD_ESCAPE_MK4, CAR.FORD_F_150_MK14):  # CAN and CAN FD
+      with self.subTest(car=car):
+        ford = PackedFrameHarness(car)
+        burst = {i * 8 for i in range(16)}  # every 80 ms for 1.2 s (12.5 Hz), in 10 ms frames
+        steady = {120 + i * 100 for i in range(1, 6)}  # then 1 Hz for 5 s
+        cam = ford.CI.can_parsers[Bus.cam]
+        for frame in range(max(steady) + 1):
+          ford.update(cam={"IPMA_Data": {}} if frame in burst | steady else None)
+          state = next(s for s in cam.message_states.values() if s.name == "IPMA_Data")
+          if state.timestamps:
+            self.assertTrue(state.valid(ford.t, False), f"IPMA_Data timed out at {frame * 10} ms")
+
+
 class TestCanFdGear(unittest.TestCase):
   """BP7: a CAN FD Ford's gear is the shifter's request (Gear_Shift_by_Wire_FD1), not PowertrainData_10."""
   def test_gear_from_shift_by_wire(self):
@@ -320,57 +337,3 @@ class TestParkAid(unittest.TestCase):
     self.assertFalse(aid["dataAvailable"])
     self.assertEqual((aid["rearZones"], aid["rearStatus"]), ([0] * 4, 0))
     self.assertTrue(self.update(self.rear)["dataAvailable"])
-
-
-# The camera's IPMA_Data (0x3D8) frames in the parser's first 20 s on a 2021 Explorer's drive (from
-# card's first tick): 1 Hz, plus bursts on every change; this start
-# began with one (10 frames in the first second), then the normal second-by-second frames.
-IPMA_START = (0.0414, 0.5715, 0.6312, 0.6698, 0.7291, 0.7896, 0.8317, 0.8911, 0.9518, 0.9917, 1.0416, 1.059, 1.1294,
-              1.1594, 2.039, 2.1591, 3.039, 4.0395, 4.088, 4.1394, 4.1696, 4.2397, 4.2897, 4.3397, 4.3976, 4.4395,
-              4.4877, 4.5395, 4.588, 4.6392, 5.0388, 6.0398, 7.039, 7.1993, 8.0389, 9.0397, 10.0392, 10.3494, 11.0394,
-              11.5676, 12.0389, 13.039, 14.0394, 15.0388, 16.0392, 17.0391, 18.039, 19.0389)
-
-
-class TestIpmaDataRate(unittest.TestCase):
-  """The camera sends IPMA_Data at 1 Hz and at once on every change. Learned from a start that began with a burst, its
-  rate came out at 11 Hz (a 0.9 s time-out), and the normal 1 s frame then made canValid false about once a second
-  for the whole drive ("Unknown Vehicle Variant"). It is registered at its own 1 Hz."""
-  DT = 0.01  # card's 100 Hz
-
-  def setUp(self):
-    fingerprint = gen_empty_fingerprint()
-    CP = CarInterface.get_params(CAR.FORD_EXPLORER_MK6, fingerprint, [], False, False, False)
-    CP_SP = CarInterface.get_params_sp(CP, CAR.FORD_EXPLORER_MK6, fingerprint, [], False, False, False)
-    self.CI = CarInterface(CP, CP_SP)
-    self.packer = CANPacker(DBC[CAR.FORD_EXPLORER_MK6][Bus.pt])
-    self.CI.update([])  # the messages the car state reads are registered on its first read
-    self.cam_bus = self.CI.can_parsers[Bus.cam].bus
-
-  def _drive(self, seconds, ipma_times):
-    """Every registered message but IPMA_Data on every tick, IPMA_Data at ipma_times; canValid per tick."""
-    others = [(st.name, p.bus) for p in self.CI.can_parsers.values() for st in p.message_states.values()
-              if st.name != "IPMA_Data"]
-    ipma = sorted(ipma_times)
-    valid = []
-    for i in range(1, round(seconds / self.DT) + 1):
-      t = i * self.DT
-      frames = [self.packer.make_can_msg(name, bus, {}) for name, bus in others]
-      while ipma and ipma[0] <= t:
-        ipma.pop(0)
-        frames.append(self.packer.make_can_msg("IPMA_Data", self.cam_bus, {}))
-      ret, _ = self.CI.update([(round(t * 1e9), frames)])
-      valid.append((round(t, 2), ret.canValid))
-    return valid
-
-  def test_a_burst_at_start_up_does_not_make_the_drive_invalid(self):
-    last = IPMA_START[-1]
-    times = list(IPMA_START) + [last + k for k in range(1, 41)]  # the drive goes on at 1 Hz
-    invalid = [t for t, ok in self._drive(60, times) if not ok and t > 2.0]
-    self.assertEqual(invalid[:10], [], f"{len(invalid)} invalid ticks after start-up")
-
-  def test_a_camera_that_stops_sending_ipma_data_is_flagged(self):
-    times = list(IPMA_START) + [IPMA_START[-1] + k for k in range(1, 11)]  # the last frame at 29.04 s
-    valid = dict(self._drive(45, times))
-    self.assertTrue(all(ok for t, ok in valid.items() if 2.0 < t <= 39.0))
-    self.assertFalse(valid[40.0])  # 10 s at 1 Hz, then the parser's 5 invalid updates
-    self.assertFalse(any(ok for t, ok in valid.items() if t >= 40.0))

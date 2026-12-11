@@ -39,22 +39,6 @@ class CarControllerParams:
     pass
 
 
-# The F-150 2021-23 PCM's (ML3A-14C204-NSP) limit on the acceleration it passes on while cruise is active, by its own
-# set speed and how far below it the car is, both km/h. Far below the set speed it is the limit by speed alone; above
-# the set speed it is negative: the PCM coasts the car back to its set speed whatever it is asked for
-PCM_ACCEL_LIMIT_SET_SPEEDS = [48.3, 80.5, 112.7, 143.2]
-PCM_ACCEL_LIMIT_BELOW_SET = [-20., -15., -10., -5., -2., -1., 0., 0.5, 1., 2., 3., 5., 8., 12., 19., 30., 40.]
-PCM_ACCEL_LIMIT = [
-  [-3.00, -2.94, -1.93, -0.91, -0.31, -0.11, 0.03, 0.10, 0.16, 0.28, 0.38, 0.60, 0.98, 1.38, 2.25, 2.25, 2.25],
-  [-3.00, -2.91, -1.89, -0.88, -0.27, -0.07, 0.06, 0.13, 0.19, 0.28, 0.35, 0.54, 0.97, 1.07, 1.27, 1.35, 1.80],
-  [-3.00, -2.87, -1.85, -0.84, -0.23, -0.04, 0.09, 0.15, 0.21, 0.31, 0.40, 0.60, 0.91, 0.95, 1.04, 1.13, 1.20],
-  [-3.00, -3.00, -2.14, -1.13, -0.52, -0.32, -0.12, -0.03, 0.02, 0.16, 0.26, 0.34, 0.58, 0.70, 0.78, 0.89, 0.96],
-]
-# the limit by speed alone, km/h
-PCM_ACCEL_LIMIT_SPEEDS = [32., 40., 48., 64., 80., 97., 113., 129., 145., 162.]
-PCM_ACCEL_LIMIT_BY_SPEED = [2.25, 1.80, 1.36, 1.25, 1.15, 1.00, 0.90, 0.75, 0.65, 0.45]
-
-
 class FordSafetyFlags(IntFlag):
   LONG_CONTROL = 1
   CANFD = 2
@@ -87,7 +71,7 @@ class Footnote(Enum):
   )
   # BluePilot
   NOT_DRIVEN = CarFootnote(
-    "Not driven yet: its steering module's receive and limits are from a model of the module.",
+    "Not driven yet.",
     Column.MODEL,
   )
 

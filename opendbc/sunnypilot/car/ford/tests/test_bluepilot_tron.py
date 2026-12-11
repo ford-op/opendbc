@@ -188,7 +188,6 @@ class TestBluePilotTron(unittest.TestCase):
         self.assertFalse(bp.path_angle)
         self.assertEqual((bp.match.plan.panda_bound, bp.match.plan.panda_limit), (13, 8))
         self.assertEqual(drive.CP_SP.safetyParam, firmware_bits(13))
-        self.assertFalse(drive.CC.comma_smoothing)
         self._check_frames(drive)
         self.assertEqual(drive.CS.steering_tx_blocked, 0)
 
@@ -197,7 +196,6 @@ class TestBluePilotTron(unittest.TestCase):
     self.assertFalse(drive.CC.bp.active)
     self.assertEqual(drive.CP_SP.safetyParam, 0)
     self.assertTrue(drive.CP_SP.flags & FordLateralFlagsSP.BP_LATERAL_SWITCHED_OFF)
-    self.assertTrue(drive.CC.comma_smoothing)  # comma's anti_overshoot, as on the 2021-23 F-150
     self._check_frames(drive)
 
   def test_firmware_control_off_runs_bluepilots_own_lateral(self):
@@ -224,7 +222,6 @@ class TestBluePilotTron(unittest.TestCase):
         self.assertFalse(bp.active)
         self.assertIsNotNone(bp.classic)
         self.assertEqual(drive.CP_SP.safetyParam, FordSafetyFlagsSP.BP_LATERAL)  # BluePilot's own lateral's check
-        self.assertFalse(drive.CC.comma_smoothing)
         self._check_frames(drive, reaches_request=False)
 
   def test_buttons_stay_8_bytes(self):

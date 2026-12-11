@@ -113,50 +113,13 @@ static const CurvatureSteeringLimits FORD_STEERING_LIMITS = {
   .max_steer_power = 0,               // disabled, Ford has no steed power signal
 };
 
-// BluePilot: a speed mismatch ends sunnypilot's lateral-only engagement (MADS) too, as comma's check ends controls_allowed.
-// comma's speed_mismatch_check clears only controls_allowed, and every Ford steering check also allows steering on
-// controls_allowed_lateral, so under MADS a wrong 0x415 held a sender only to the cap at that wrong speed. The threshold
-// is comma's (MAX_SPEED_DELTA in speed_mismatch_check). sunnypilot has no reason for it; MADS_DISENGAGE_REASON_LAG,
-// which safety_tick gives with controls_allowed when a safety message lags, is the nearest, and no reason but the brake's
-// changes what the exit does. The driver engages again as after any MADS exit.
-//
-static void ford_speed_mismatch_check(void) {
-  speed_mismatch_check(vehicle_speed_ms(safety.vehicle_speed_2.values[0]));
-  // comma's limit, compared as comma's check compares it: in vehicle_speed's integer units, so both end at the same delta
-  const int FORD_MAX_SPEED_DELTA = 2 * (int)VEHICLE_SPEED_FACTOR;  // 2 m/s
-  const int speed_delta = safety.vehicle_speed_2.values[0] - safety.vehicle_speed.values[0];
-  if (safety_max_limit_check(speed_delta, FORD_MAX_SPEED_DELTA, -FORD_MAX_SPEED_DELTA)) {
-    mads_exit_controls(MADS_DISENGAGE_REASON_LAG);
-  }
-}
-
-// BluePilot: comma's stock check for the stock controller ("Disable BP Lateral Control"). The controller restarts
-// from zero whenever lateral control isn't allowed, and the check (before upstream's safety layout) from the measured
-// curvature (inactive_curvature_is_zero unset), so engaging in a curve had frames refused until the two met. While
-// lateral control isn't allowed the check restarts from zero, as the controller does. After a refused frame it
-// restarts from the measured curvature: the controller carries on from its own command, which it holds near the
-// measured curvature, and a restart from zero (upstream's check now restarts from zero after every refused frame)
-// would refuse every frame to the end of the curve.
-static bool ford_stock_curvature_checks(int desired_curvature, bool steer_control_enabled) {
-  ford_speed_mismatch_check();  // before comma's check reads whether lateral control is allowed
-  bool violation = steer_curvature_cmd_checks(desired_curvature, 0, steer_control_enabled, FORD_STEERING_LIMITS);
-  if (!(safety.controls_allowed || safety.controls_allowed_lateral)) {
-    safety.curvature_state.desired_last = 0;
-  } else if (violation) {
-    safety.curvature_state.desired_last = safety.curvature_state.meas.values[0];
-  } else {
-    // a passed frame keeps the desired_last the check stored
-  }
-  return violation;
-}
-
 // BluePilot: Ford's own Lane Keeping Aid while openpilot isn't steering. One rule: exactly one sender's
 // Lane_Assist_Data1 reaches the steering module, the camera's unless openpilot holds the module. openpilot holds it
 // from an active steering request this mode lets through until the module next reports lane centering neither active
 // nor ramping out (LatCtlSte_D_Stat 2 or 3; a report of 2 or 3 holds it too), and for the next FORD_LKA_HOLD_FRAMES of
 // the camera's frames after openpilot's own Lane_Assist_Data1 or an active request. An intervention reaching the
 // module in lane centering's ramp-out after a release puts it back to lane centering on openpilot's last command for
-// as long as the camera asks; two senders interleaved flip its state every frame (executed on the F-150's and the
+// as long as the camera asks; two senders interleaved flip its state every frame (confirmed on the F-150's and the
 // Explorer's modules). Nothing is held at init, so the camera's passes from the first frame
 // (the host sends its own while the module's status is 2, 3 or unknown to it); a lost status stream keeps the last
 // state; the hold counts the camera's frames, not time, so it never comes back. Only where that status is read: CAN FD
@@ -191,9 +154,9 @@ static bool ford_fwd_hook(int bus_num, int addr) {
   return block_msg;
 }
 
-// BluePilot: its steering check, with the mismatch check above (lateral_declarations.h, host bindings), and comma's band
-// on its rows without path angle: this mode measures the curvature on 0x077, the yaw the steering module steers on
-#define BP_HOST_SPEED_MISMATCH_CHECK() ford_speed_mismatch_check()
+// BluePilot: firmware control's steering check, with comma's band on its rows without path angle
+// (lateral_declarations.h, host bindings): with firmware control this mode measures the curvature on 0x077, the yaw
+// the steering module steers on. Its speed mismatch check is the library's default, comma's speed_mismatch_check
 #define BP_HOST_CURVATURE_BAND_LIMITS FORD_STEERING_LIMITS
 // cppcheck-suppress misra-c2012-20.1; needs the Ford constants defined above
 #include "opendbc/bluepilot_lateral/safety/ford.h"
@@ -219,11 +182,11 @@ static void ford_rx_hook(const CANPacket_t *msg) {
     UPDATE_VEHICLE_SPEED_2(filtered_pcm_speed);
   }
 
-  // BluePilot: update vehicle curvature from the compensated yaw rate, the one every PSCM run steers on (the ABS forms it
-  // from the RCM's yaw rate less the offset it learns). The RCM's yaw rate keeps its receive checks
-  // Not 0x091: with the brake module's learnt offset the band on 0x091 drifts the truck
-  // BluePilot's own lateral (classic/) measures as bp-dev does instead: on 0x091, or the pinion (below)
-  if (msg_matches(msg, FORD_BrakeSnData_3, FORD_MAIN_BUS) && !BP_HOST_STATE.lateral) {
+  // BluePilot, firmware control only: update vehicle curvature from the compensated yaw rate, the one every PSCM run
+  // steers on (the ABS forms it from the RCM's yaw rate less the offset it learns). The RCM's yaw rate keeps its
+  // receive checks. Not 0x091: with the brake module's learnt offset the band on 0x091 drifts the truck. 0x077 is a
+  // receive check, so it reaches this hook, only with firmware control (ford_init's firmware lists)
+  if (msg_matches(msg, FORD_BrakeSnData_3, FORD_MAIN_BUS)) {
     // FIXME: safety can receive yaw before new vehicle speed, it should recompute meas on either received
     // Signal: VehYawComp_W_Actl
     // TODO: we should use the speed which results in the closest angle measurement to the desired angle
@@ -234,10 +197,12 @@ static void ford_rx_hook(const CANPacket_t *msg) {
     update_sample(&safety.curvature_state.meas, ROUND(current_curvature * FORD_STEERING_LIMITS.curvature_to_can));
   }
 
-  // BluePilot's own lateral (classic/, bp-dev's): vehicle curvature from the RCM's yaw rate, as its controller measures it
-  // (CarState.yawRate), unless its pinion source is on (ford_bpc_rx_hook)
-  if (msg_matches(msg, FORD_Yaw_Data_FD1, FORD_MAIN_BUS) && BP_HOST_STATE.lateral && !BP_HOST_STATE.pinion_curvature) {
+  // Update vehicle yaw rate
+  // BluePilot: not with firmware control (0x077, above), nor with BluePilot's own lateral's pinion source (ford_bpc_rx_hook)
+  if (msg_matches(msg, FORD_Yaw_Data_FD1, FORD_MAIN_BUS) && !BP_HOST_STATE.firmware && !BP_HOST_STATE.pinion_curvature) {
+    // FIXME: safety can receive yaw before new vehicle speed, it should recompute meas on either received
     // Signal: VehYaw_W_Actl
+    // TODO: we should use the speed which results in the closest angle measurement to the desired angle
     float ford_yaw_rate = ((float)GET_BYTES_BE(msg, 2, 2) * 0.0002f) - 6.5f;
     float current_curvature = ford_yaw_rate / safety_max_float(vehicle_speed_ms(safety.vehicle_speed.values[0]), 0.1f);
     // convert current curvature into units on CAN for comparison with desired curvature
@@ -279,17 +244,6 @@ static void ford_rx_hook(const CANPacket_t *msg) {
   }
 }
 
-// Fork only: the lowest AccBrkTot_A_Rq by speed is the ABS's own request floor,
-// -5.0 m/s^2 up to 5 m/s rising to -3.5 m/s^2 at 20 m/s (0.1 m/s^2 per m/s). The highest recent speed is used.
-static int ford_min_accel(void) {
-  const int FORD_ACCEL_FLOOR_HIGH_SPEED = 4231;    // -3.4991 m/s^2, comma's limit
-  const int FORD_ACCEL_FLOOR_FULL_SPEED = 20000;   // 20 m/s * VEHICLE_SPEED_FACTOR, comma's limit from here
-  const int FORD_ACCEL_FLOOR_SPEED_RANGE = 15000;  // 15 m/s below it
-  const int FORD_ACCEL_FLOOR_RANGE = 384;          // 1.4976 m/s^2 in AccBrkTot_A_Rq steps of 0.0039 m/s^2
-  int below = safety_clamp_int(FORD_ACCEL_FLOOR_FULL_SPEED - safety.vehicle_speed.max, 0, FORD_ACCEL_FLOOR_SPEED_RANGE);
-  return FORD_ACCEL_FLOOR_HIGH_SPEED - ((below * FORD_ACCEL_FLOOR_RANGE) / FORD_ACCEL_FLOOR_SPEED_RANGE);
-}
-
 // BluePilot: the lateral frame's mode fields: only NoLateralControl (0) and
 // request 1 (ContinuousPathFollowing on 0x3D3, PathFollowingLimitedMode on 0x3D6); 2 is ExtendedMode on 0x3D6 (the EPS's
 // own higher limits) and an intervention on 0x3D3, 3-7 interventions or unused. Precision Comfortable (0) or Precise
@@ -305,7 +259,7 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
     // acceleration cmd limits (used for brakes)
     // Signal: AccBrkTot_A_Rq
     .max_accel = 5641,       //  1.9999 m/s^s
-    .min_accel = 3847,       // -4.9967 m/s^2, fork only: the ABS's floor up to 5 m/s (ford_min_accel by speed)
+    .min_accel = 4231,       // -3.4991 m/s^2
     .inactive_accel = 5128,  // -0.0008 m/s^2
 
     // gas cmd limits
@@ -328,51 +282,24 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   // Safety check for ACCDATA accel and brake requests
   if (msg->addr == FORD_ACCDATA) {
     // Signal: AccPrpl_A_Rq
-    uint32_t gas_raw = GET_BYTES_BE(msg, 6, 2) & 0x3FFU;
-    int gas = (int)gas_raw;
+    uint32_t gas = GET_BYTES_BE(msg, 6, 2) & 0x3FFU;
     // Signal: AccPrpl_A_Pred
-    uint32_t gas_pred_raw = GET_BYTES_BE(msg, 2, 2) & 0x3FFU;
-    int gas_pred = (int)gas_pred_raw;
+    uint32_t gas_pred = GET_BYTES_BE(msg, 2, 2) & 0x3FFU;
     // Signal: AccBrkTot_A_Rq
-    uint32_t accel_raw = GET_BYTES_BE(msg, 0, 2) & 0x1FFFU;
-    int accel = (int)accel_raw;
+    uint32_t accel = GET_BYTES_BE(msg, 0, 2) & 0x1FFFU;
     // Signal: CmbbDeny_B_Actl
     bool cmbb_deny = GET_BIT(msg, 37U);
 
     // Signal: AccBrkPrchg_B_Rq & AccBrkDecel_B_Rq
     bool brake_actuation = GET_BIT(msg, 54U) || GET_BIT(msg, 55U);
-    // Signal: AccBrkDecel_B_Rq
-    bool brake_decel = GET_BIT(msg, 55U);
-    // Signal: AccBrkPulse_B_Rq
-    bool brake_pulse = GET_BIT(msg, 36U);
-    // Signal: AccBrkPrkEl_B_Rq
-    bool park_brake = GET_BIT(msg, 38U);
-    // Signal: AccStopStat_B_Rq
-    bool stop_request = GET_BIT(msg, 34U);
 
-    bool violation = false;
-    violation |= longitudinal_accel_checks(accel, FORD_LONG_LIMITS);
-    // Fork only: below 20 m/s the limit above is the ABS's floor at rest, hold it to the floor at this speed
-    violation |= accel < ford_min_accel();
-    violation |= longitudinal_gas_checks(gas, FORD_LONG_LIMITS);
-    violation |= longitudinal_gas_checks(gas_pred, FORD_LONG_LIMITS);
+    const bool accel_violation = longitudinal_accel_checks((int)accel, FORD_LONG_LIMITS);
+    const bool gas_violation = longitudinal_gas_checks((int)gas, FORD_LONG_LIMITS);
+    const bool gas_pred_violation = longitudinal_gas_checks((int)gas_pred, FORD_LONG_LIMITS);
+    const bool brake_violation = !get_longitudinal_allowed() && brake_actuation;
 
-    // Safety check for stock AEB
-    violation |= cmbb_deny;  // do not prevent stock AEB actuation
-
-    violation |= !get_longitudinal_allowed() && brake_actuation;
-
-    // The ABS pulses the brakes on this bit in every cruise state, openpilot never sends it
-    violation |= brake_pulse;
-
-    // openpilot never requests the electric parking brake
-    violation |= park_brake;
-
-    // Below walking pace the ABS brakes to a stop and holds on the stop request alone
-    violation |= !get_longitudinal_allowed() && stop_request;
-
-    // With the decel bit set the ABS holds the car at the brake accel, a propulsion request would work against it
-    violation |= brake_decel && ((gas != FORD_LONG_LIMITS.inactive_gas) || (gas_pred != FORD_LONG_LIMITS.inactive_gas));
+    // Safety check for stock AEB: do not prevent stock AEB actuation
+    bool violation = accel_violation || gas_violation || gas_pred_violation || cmbb_deny || brake_violation;
 
     if (violation) {
       tx = false;
@@ -385,16 +312,11 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   if (msg->addr == FORD_Steering_Data_FD1) {
     // Violation if resume button is pressed while controls not allowed, or
     // if cancel button is pressed when cruise isn't engaged.
-    bool violation = false;
-    violation |= GET_BIT(msg, 8U) && !safety.cruise_engaged_prev;   // Signal: CcAslButtnCnclPress (cancel)
-    violation |= GET_BIT(msg, 25U) && !safety.controls_allowed;     // Signal: CcAsllButtnResPress (resume)
-    // The set speed buttons engage cruise from standby, the on buttons from off (BluePilot's ICBM presses Set+/Set-)
-    // Signal: CcAslButtnSetPress, CcAslButtnSetIncPress, CcAslButtnSetDecPress, CcAslButtnResIncPress
-    bool set_buttons = GET_BIT(msg, 26U) || GET_BIT(msg, 27U) || GET_BIT(msg, 28U) || GET_BIT(msg, 29U);
-    violation |= set_buttons && !safety.controls_allowed;
-    // Signal: CcButtnOnPress, CcButtnOnOffPress, CcButtnOnOffCnclPress
-    bool on_buttons = GET_BIT(msg, 37U) || GET_BIT(msg, 38U) || GET_BIT(msg, 39U);
-    violation |= on_buttons && !safety.controls_allowed;
+    const bool cancel_violation = GET_BIT(msg, 8U) && !safety.cruise_engaged_prev;   // Signal: CcAslButtnCnclPress (cancel)
+    const bool resume_violation = GET_BIT(msg, 25U) && !safety.controls_allowed;     // Signal: CcAsllButtnResPress (resume)
+    // BluePilot (bp-full): ICBM presses Set+/Set-; on ACC that's on but not engaged they engage it, like resume
+    const bool set_violation = (GET_BIT(msg, 27U) || GET_BIT(msg, 28U)) && !safety.controls_allowed;  // Signals: CcAslButtnSetIncPress, CcAslButtnSetDecPress
+    bool violation = cancel_violation || resume_violation || set_violation;
 
     if (violation) {
       tx = false;
@@ -402,7 +324,8 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
   }
 
   // Safety check for Lane_Assist_Data1 action
-  if (msg->addr == FORD_Lane_Assist_Data1) {
+  // BluePilot: a frame refused for its tail never goes out: its angle-mode bits and its hold on the camera's are not taken
+  if ((msg->addr == FORD_Lane_Assist_Data1) && !tail_violation) {
     // Do not allow steering using Lane_Assist_Data1 (Lane-Departure Aid).
     // This message must be sent for Lane Centering to work, and can include
     // values such as the steering angle or lane curvature for debugging,
@@ -441,7 +364,8 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
 
       // Check angle error and steer_control_enabled
       int desired_curvature = from_offset(raw_curvature, FORD_INACTIVE_CURVATURE);  // /FORD_STEERING_LIMITS.curvature_to_can to get real curvature
-      violation |= ford_stock_curvature_checks(desired_curvature, steer_control_enabled);
+      const bool curvature_violation = steer_curvature_cmd_checks(desired_curvature, 0, steer_control_enabled, FORD_STEERING_LIMITS);
+      violation = violation || curvature_violation;
     }
 
     if (violation) {
@@ -476,7 +400,8 @@ static bool ford_tx_hook(const CANPacket_t *msg) {
 
       // Check angle error and steer_control_enabled
       int desired_curvature = from_offset(raw_curvature, FORD_INACTIVE_CURVATURE);  // /FORD_STEERING_LIMITS.curvature_to_can to get real curvature
-      violation |= ford_stock_curvature_checks(desired_curvature, steer_control_enabled);
+      const bool curvature_violation = steer_curvature_cmd_checks(desired_curvature, 0, steer_control_enabled, FORD_STEERING_LIMITS);
+      violation = violation || curvature_violation;
     }
 
     if (violation) {
@@ -500,11 +425,6 @@ static safety_config ford_init(uint16_t param) {
     /* It has been confirmed that the Bronco Sport's camera only disallows ACC for bad quality flags, not counters or checksums, so we match that */ \
     {.msg = {{FORD_EngVehicleSpThrottle2, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}}, \
     {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}}, \
-    /* BluePilot: no counter or checksum; the quality flag is VehYawComp_W_Actl's no-value pattern. Required on every */ \
-    /* Ford: every logged one sends it on bus 0 at 50 Hz (193 vehicles, 11 platforms), and the Edge MK2 on public */ \
-    /* a logged drive (PSCM K2GC-14D003-AJ, ABS KG9C-2D053-DF); the Mondeo MK5 has no log */ \
-    /* and is taken from its CD4 sibling. A Ford without it cannot engage; it does not steer wrongly */ \
-    {.msg = {{FORD_BrakeSnData_3, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}}, \
     /* These messages have no counter or checksum */ \
     {.msg = {{FORD_EngBrakeData, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
     {.msg = {{FORD_EngVehicleSpThrottle, 0, 8, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
@@ -548,6 +468,28 @@ static safety_config ford_init(uint16_t param) {
     FORD_PINION_RX_CHECK
   };
 
+  // BluePilot: firmware control only (ford_bp_init), beside each of the above: the compensated yaw rate it measures on.
+  // No counter or checksum; the quality flag is VehYawComp_W_Actl's no-value pattern. Every logged Ford sends it on bus
+  // 0 at 50 Hz (193 vehicles, 11 platforms), and the Edge MK2 on a logged drive (PSCM K2GC-14D003-AJ, ABS
+  // KG9C-2D053-DF); the Mondeo MK5 has no log. A Ford without it cannot engage with firmware control; it does not steer
+  // wrongly
+  #define FORD_FIRMWARE_RX_CHECK \
+    {.msg = {{FORD_BrakeSnData_3, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
+  static const RxCheck ford_firmware_rx_checks[] = {
+    FORD_COMMON_RX_CHECKS
+    FORD_FIRMWARE_RX_CHECK
+  };
+  static const RxCheck ford_canfd_firmware_rx_checks[] = {
+    FORD_COMMON_RX_CHECKS
+    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 8, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+    FORD_FIRMWARE_RX_CHECK
+  };
+  static const RxCheck ford_status_417_firmware_rx_checks[] = {
+    FORD_COMMON_RX_CHECKS
+    FORD_STATUS_417_RX_CHECK
+    FORD_FIRMWARE_RX_CHECK
+  };
+
   #define FORD_COMMON_TX_MSGS \
     {FORD_Steering_Data_FD1, 0, 8, .check_relay = false}, \
     {FORD_Steering_Data_FD1, 2, 8, .check_relay = false}, \
@@ -572,18 +514,25 @@ static safety_config ford_init(uint16_t param) {
 
   // the 16-byte Fords (TRON): these are 16 bytes with the DBC payload in bytes 0-7, only Yaw_Data_FD1 and Steering_Data_FD1
   // are still 8 bytes (each length in the steering modules' CAN-interface records, RL14-14D003-AC, V1MC-14D003-AA and
-  // R1MC-14D003-AH, and the 2025 Explorer's ABS R1MC-2D053-AS; on both logged 2024+ F-150s). BrakeSnData_3 as the common
-  // checks have it, and the module's lane-centering status as ford_canfd_rx_checks has it, both at 16
+  // R1MC-14D003-AH, and the 2025 Explorer's ABS R1MC-2D053-AS; on both logged 2024+ F-150s). The module's lane-centering
+  // status as ford_canfd_rx_checks has it, at 16; with firmware control BrakeSnData_3 as FORD_FIRMWARE_RX_CHECK has it,
+  // at 16
+  #define FORD_TRON_RX_CHECKS \
+    {.msg = {{FORD_BrakeSysFeatures, 0, 16, 50U, .max_counter = 15U}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngVehicleSpThrottle2, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngBrakeData, 0, 16, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_EngVehicleSpThrottle, 0, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_DesiredTorqBrk, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Steering_Data_FD1, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 16, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
+
   static const RxCheck ford_tron_rx_checks[] = {
-    {.msg = {{FORD_BrakeSysFeatures, 0, 16, 50U, .max_counter = 15U}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngVehicleSpThrottle2, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Yaw_Data_FD1, 0, 8, 100U, .max_counter = 255U}, { 0 }, { 0 }}},
+    FORD_TRON_RX_CHECKS
+  };
+  static const RxCheck ford_tron_firmware_rx_checks[] = {
+    FORD_TRON_RX_CHECKS
     {.msg = {{FORD_BrakeSnData_3, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngBrakeData, 0, 16, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_EngVehicleSpThrottle, 0, 16, 100U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_DesiredTorqBrk, 0, 16, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Steering_Data_FD1, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
-    {.msg = {{FORD_Lane_Assist_Data3_FD1, 0, 16, 33U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
   // the lane messages are 16 bytes too, ACCDATA_3 and IPMA_Data stay the camera's; the camera's Lane_Assist_Data1 is
@@ -624,6 +573,8 @@ static safety_config ford_init(uint16_t param) {
 
   const uint16_t FORD_PARAM_CANFD = 2;
   const bool ford_canfd = GET_FLAG(param, FORD_PARAM_CANFD);
+  // the 16-byte Fords (TRON)
+  const uint16_t FORD_PARAM_TRON = 4;
   // BluePilot: the module sends its lane-centering status on 0x417 (set by car init from the module's program)
   const uint16_t FORD_PARAM_BP_STATUS_417 = 0x100U;
   const bool ford_status_417 = !ford_canfd && GET_FLAG(param, FORD_PARAM_BP_STATUS_417);
@@ -643,7 +594,6 @@ static safety_config ford_init(uint16_t param) {
       ret = bp_lane_change_ui ? BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_LANE_CHANGE_TX_MSGS)
                               : BUILD_SAFETY_CFG(ford_canfd_rx_checks, FORD_CANFD_LONG_TX_MSGS);
     }
-    const uint16_t FORD_PARAM_TRON = 4;
     if (GET_FLAG(param, FORD_PARAM_TRON)) {
       ret = BUILD_SAFETY_CFG(ford_tron_rx_checks, FORD_TRON_TX_MSGS);
     }
@@ -667,10 +617,9 @@ static safety_config ford_init(uint16_t param) {
   // BluePilot: its startup bits (which check runs; BluePilot's own lateral's pinion source): the pinion RX check applies
   // only when it is consumed. The 16-byte Fords have no pinion geometry (classic/values.py), and their RX checks no 8-byte
   // pinion message: the pinion bits (0-4) are dropped there, so their curvature is always measured on the yaw rate
-  const uint16_t FORD_PARAM_SIXTEEN_BYTE = 4;
   const uint16_t FORD_PARAM_SP_BPC_NO_PINION = 0xFFE0U;  // every bit but the pinion bits, 0-4
-  const uint16_t param_sp = GET_FLAG(param, FORD_PARAM_SIXTEEN_BYTE) ? (safety_setup.current_safety_param_sp & FORD_PARAM_SP_BPC_NO_PINION)
-                                                                     : safety_setup.current_safety_param_sp;
+  const uint16_t param_sp = GET_FLAG(param, FORD_PARAM_TRON) ? (safety_setup.current_safety_param_sp & FORD_PARAM_SP_BPC_NO_PINION)
+                                                             : safety_setup.current_safety_param_sp;
   if (ford_bp_init(param_sp)) {
     if (ford_canfd) {
       SET_RX_CHECKS(ford_canfd_pinion_rx_checks, ret);
@@ -679,6 +628,21 @@ static safety_config ford_init(uint16_t param) {
     } else {
       SET_RX_CHECKS(ford_pinion_rx_checks, ret);
     }
+  } else if (BP_HOST_STATE.firmware) {  // BluePilot: firmware control (never with the pinion source)
+    if (ford_canfd) {
+      SET_RX_CHECKS(ford_canfd_firmware_rx_checks, ret);
+#ifdef ALLOW_DEBUG
+      if (GET_FLAG(param, FORD_PARAM_TRON)) {
+        SET_RX_CHECKS(ford_tron_firmware_rx_checks, ret);
+      }
+#endif
+    } else if (ford_status_417) {
+      SET_RX_CHECKS(ford_status_417_firmware_rx_checks, ret);
+    } else {
+      SET_RX_CHECKS(ford_firmware_rx_checks, ret);
+    }
+  } else {
+    // stock, or BluePilot's own lateral without its pinion source: the lists above as built
   }
   return ret;
 }

@@ -4,10 +4,11 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.ford.fordcan import CanBus
-from opendbc.car.ford.values import CAR, DBC, CarControllerParams, FordFlags
+from opendbc.car.ford.values import DBC, CarControllerParams, FordFlags
 from opendbc.car.interfaces import CarStateBase
 from opendbc.bluepilot_lateral.host_types import PscmStatus  # BluePilot
 from opendbc.bluepilot_lateral.core.strategy import limit_status_on_0x417  # BluePilot
+from opendbc.bluepilot_lateral.core.values_ext import firmware_control  # BluePilot
 
 from opendbc.sunnypilot.car.ford.mads import MadsCarState
 from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import CarStateExt as BluePilotCarStateExt, can_messages, \
@@ -18,11 +19,6 @@ from opendbc.sunnypilot.car.ford.bluepilot.mads_main_off import MadsMainOffExt  
 ButtonType = structs.CarState.ButtonEvent.Type
 GearShifter = structs.CarState.GearShifter
 TransmissionType = structs.CarParams.TransmissionType
-STEERING_TORQUE_DECODE_OFFSET = 3 / 32  # BluePilot: Nm, the middle of the steering module's 1/16 Nm step above the decode
-# BluePilot: only where that packer is read: the 2021-23 F-150's (BD's, and BC's, which is BD's packer instruction for
-# instruction), byte for byte in the 2024-26 F-150, the Lightning and the Ranger. On every other platform the packer is not
-# read, so the DBC decode is taken as it is.
-STEERING_TORQUE_DECODE_OFFSET_CARS = {"FORD_F_150_MK14", "FORD_F_150_LIGHTNING_MK1", "FORD_RANGER_MK2"}
 # BluePilot: the brake module's compensated yaw rate (BrakeSnData_3, 0x077), the yaw every steering module run steers on.
 # The brake module's first frames after it starts carry every signal at its top (raw 0xFFE, +74.96 deg/s): no sample
 YAW_RATE_077_NO_SAMPLE = 0xFFE * 0.03663 - 75 - 0.01  # deg/s: at or above it, the power-up pattern
@@ -58,8 +54,9 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.pscm_lc_state = None
     self.limit_status_0x417 = not CP.flags & FordFlags.CANFD and limit_status_on_0x417(CP)
     self._limit_417_ts, self._limit_417_age = 0, PSCM_LIMIT_417_MAX_AGE_FRAMES
-    # BluePilot: the yaw rate the fallback's band is measured on, as the panda measures it (modes/ford.h): the last 0x077
-    # sample that carries a value, held over a late or no-value frame as the panda holds its measurement; 0 before any.
+    # BluePilot: with firmware control selected at car start (startup bit 6), the yaw rate the band on its rows without
+    # path angle is measured on, as the panda measures it (modes/ford.h): the last 0x077 sample that carries a value,
+    # held over a late or no-value frame as the panda holds its measurement; 0 before any, and always 0 without it.
     # The panda divides each sample by the speed it holds when the frame arrives, and 0x077 and the speed (0x415) each
     # come every 20 ms, about 10 ms apart: yaw_rate_meas_speeds are the speeds it can have used for this sample, the
     # speed before and after the frames that brought it (one when no speed frame came with it)
@@ -67,6 +64,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     self.yaw_rate_meas_speeds: tuple[float, ...] = (0.0,)
     self._speed_ts, self._speed_last = 0, 0.0
     self._yaw_077_meas_ts = 0
+    self.yaw_rate_077 = firmware_control(CP_SP.safetyParam)  # BluePilot: 0x077 is parsed (get_can_parsers)
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
@@ -98,11 +96,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       ret.steeringAngleDeg = CarStateExt.update_alt_steering_angle(self, cp)
     else:
       ret.steeringAngleDeg = cp.vl["SteeringPinion_Data"]["StePinComp_An_Est"]
-    # BluePilot: the module sends trunc((torque + 7.9375) * 16) and the DBC decodes raw * 0.0625 - 8, so the torque is in
-    # [decoded + 1/16, decoded + 2/16): its middle, so the driver threshold is the same both ways. Applied only where that
-    # packer is read (STEERING_TORQUE_DECODE_OFFSET_CARS)
-    ret.steeringTorque = cp.vl["EPAS_INFO"]["SteeringColumnTorque"] + \
-      (STEERING_TORQUE_DECODE_OFFSET if str(self.CP.carFingerprint) in STEERING_TORQUE_DECODE_OFFSET_CARS else 0.0)
+    ret.steeringTorque = cp.vl["EPAS_INFO"]["SteeringColumnTorque"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > CarControllerParams.STEER_DRIVER_ALLOWANCE, 5)
     ret.steerFaultTemporary = cp.vl["EPAS_INFO"]["EPAS_Failure"] == 1
     ret.steerFaultPermanent = cp.vl["EPAS_INFO"]["EPAS_Failure"] in (2, 3)
@@ -115,16 +109,17 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       ret.steerFaultTemporary |= cp.vl["Lane_Assist_Data3_FD1"]["LatCtlSte_D_Stat"] not in (1, 2, 3)
       # BluePilot: the steering module's whole lane-centering status, for the lateral controller
       self.pscm_status = PscmStatus.from_can(cp.vl["Lane_Assist_Data3_FD1"])
-    ts_077 = cp.ts_nanos["BrakeSnData_3"]["VehYawComp_W_Actl"]
-    yaw_077 = cp.vl["BrakeSnData_3"]["VehYawComp_W_Actl"]
-    ts_speed = cp.ts_nanos["BrakeSysFeatures"]["Veh_V_ActlBrk"]
-    if ts_077 != 0 and ts_077 != self._yaw_077_meas_ts and yaw_077 < YAW_RATE_077_NO_SAMPLE:
-      self.yaw_rate_meas = math.radians(yaw_077)
-      came_with = ts_speed != self._speed_ts and self._speed_ts != 0
-      self.yaw_rate_meas_speeds = (self._speed_last, ret.vEgoRaw) if came_with else (ret.vEgoRaw,)
-    self._yaw_077_meas_ts = ts_077
-    if ts_speed != self._speed_ts:
-      self._speed_ts, self._speed_last = ts_speed, ret.vEgoRaw
+    if self.yaw_rate_077:
+      ts_077 = cp.ts_nanos["BrakeSnData_3"]["VehYawComp_W_Actl"]
+      yaw_077 = cp.vl["BrakeSnData_3"]["VehYawComp_W_Actl"]
+      ts_speed = cp.ts_nanos["BrakeSysFeatures"]["Veh_V_ActlBrk"]
+      if ts_077 != 0 and ts_077 != self._yaw_077_meas_ts and yaw_077 < YAW_RATE_077_NO_SAMPLE:
+        self.yaw_rate_meas = math.radians(yaw_077)
+        came_with = ts_speed != self._speed_ts and self._speed_ts != 0
+        self.yaw_rate_meas_speeds = (self._speed_last, ret.vEgoRaw) if came_with else (ret.vEgoRaw,)
+      self._yaw_077_meas_ts = ts_077
+      if ts_speed != self._speed_ts:
+        self._speed_ts, self._speed_last = ts_speed, ret.vEgoRaw
     if self.limit_status_0x417:
       # BluePilot: 0x417 byte 2, sent on every change and once a second, so the value held between its frames is exact;
       # none once its last frame is PSCM_LIMIT_417_MAX_AGE_FRAMES old (the module stopped sending it)
@@ -140,7 +135,6 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     # cruise state
     is_metric = cp.vl["INSTRUMENT_PANEL"]["METRIC_UNITS"] == 1 if not self.CP.flags & FordFlags.CANFD else self.bp.canfd_is_metric(cp_cam)  # BluePilot
     ret.cruiseState.speed = cp.vl["EngBrakeData"]["Veh_V_DsplyCcSet"] * (CV.KPH_TO_MS if is_metric else CV.MPH_TO_MS)
-    self.cruise_speed_metric = is_metric  # BluePilot (bp-full): the set speed's unit, for set-speed stepping (icbm.py)
     ret.cruiseState.enabled = cp.vl["EngBrakeData"]["CcStat_D_Actl"] in (4, 5)
     ret.cruiseState.available = cp.vl["EngBrakeData"]["CcStat_D_Actl"] in (3, 4, 5)
     ret.cruiseState.nonAdaptive = cp.vl["Cluster_Info1_FD1"]["AccEnbl_B_RqDrv"] == 0
@@ -148,25 +142,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     ret.accFaulted = cp.vl["EngBrakeData"]["CcStat_D_Actl"] in (1, 2)
     if not self.CP.openpilotLongitudinalControl:
       ret.accFaulted = ret.accFaulted or cp_cam.vl["ACCDATA"]["CmbbDeny_B_Actl"] == 1
-    elif self.CP.carFingerprint == CAR.FORD_F_150_MK14:
-      # the ABS's ACC monitor has latched: it brakes for no ACC request until the next ignition
-      ret.accFaulted = ret.accFaulted or cp.vl["DesiredTorqBrk"]["AccBrkDeny_B_Actl"] == 1
     self.bp_mads_main_off.update_carstate(ret, cp)  # BluePilot (bp-full): TRON main in MADS hides the truck's engage
-
-    # What the ACC command reads back from the ABS and the PCM (carcontroller.py)
-    self.acc_feedback = {
-      # the measured acceleration the ABS sends, m/s^2
-      "accel": cp.vl["DesiredTorqBrk"]["VehLongOvrGnd_A_Est"],
-      # the PCM: its propulsion torque is at the minimum. Bit 41 of EngBrakeData: the 2021 F-150 PCM's own sender of the
-      # frame, run, puts it there (ML3A-14C204-NSP)
-      "propulsion_at_min": cp.vl["EngBrakeData"]["PrplTqMnSat_B_Actl"] == 1,
-      # the ABS: its ACC brake torque is at the minimum, and it is braking for ACC (where DesiredTorqBrk carries these
-      # is read from the ABS's code, not run)
-      "brake_at_min": cp.vl["DesiredTorqBrk"]["AccBrkTotTqMn_B_Actl"] == 1,
-      "brake_active": cp.vl["DesiredTorqBrk"]["AccBrkActv_B_Actl"] == 1,
-      # the ABS: the truck at rest (the F-150 camera gates its own standstill states on it, RJ6T-14H102-BBC, read)
-      "stopped": cp.vl["DesiredTorqBrk"]["VehStop_D_Stat"] == 1,
-    }
 
     # gear
     if self.CP.transmissionType == TransmissionType.automatic:
@@ -233,7 +209,8 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       pt_messages += CarStateExt.alt_steer_angle_messages()
     if not CP.flags & FordFlags.CANFD and limit_status_on_0x417(CP):  # BluePilot: optional, never required to arrive
       pt_messages.append(("TrailerAid_Data2", float('nan')))
-    pt_messages.append(("BrakeSnData_3", float('nan')))  # BluePilot: optional (every logged Ford sends it at 50 Hz)
+    if firmware_control(CP_SP.safetyParam):  # BluePilot: required with firmware control only, as the panda requires it
+      pt_messages.append(("BrakeSnData_3", 50))
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).main),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, CanBus(CP).camera),

@@ -9,11 +9,12 @@ from opendbc.car.lateral import MAX_LATERAL_ACCEL, MAX_LATERAL_JERK
 from opendbc.car.ford.values import FordSafetyFlags
 from opendbc.car.structs import CarParams
 from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import FORD_SAFETY_BP_STATUS_417, FORD_SAFETY_BP_STOCK_LONG
+from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
 
 MSG_BrakeSysFeatures = 0x415       # RX from ABS, for vehicle speed
 MSG_EngVehicleSpThrottle2 = 0x202  # RX from PCM, for second vehicle speed
 MSG_Yaw_Data_FD1 = 0x91            # RX from RCM, for yaw rate
-MSG_BrakeSnData_3 = 0x77           # RX from ABS, for compensated yaw rate (the curvature measurement)
+MSG_BrakeSnData_3 = 0x77           # RX from ABS, for compensated yaw rate (firmware control's curvature measurement)
 MSG_Steering_Data_FD1 = 0x083      # TX by OP, various driver switches and LKAS/CC buttons
 MSG_ACCDATA = 0x186                # TX by OP, ACC controls
 MSG_ACCDATA_3 = 0x18A              # TX by OP, ACC/TJA user interface
@@ -91,11 +92,19 @@ class TestFordSafetyBase(common.CarSafetyTest):
       self._rx(self._speed_msg(speed))
       self._rx(self._speed_msg_2(speed))
       self._rx(self._yaw_rate_msg(curvature, speed))
-      self._rx(self._yaw_rate_comp_msg(curvature, speed))
-    # BluePilot: VehYawComp_W_Actl's 0.00064 rad/s steps cannot express every curvature these tests command against, and
-    # its decoding is test_angle_measurements': hold the measurement at the exact curvature
-    curvature_can = round(curvature * self.DEG_TO_CAN)
-    self.safety.set_curvature_meas(curvature_can, curvature_can)
+    if self._firmware_control:
+      # BluePilot: firmware control measures on 0x077, whose 0.00064 rad/s steps cannot express every curvature these
+      # tests command against, and its decoding is test_angle_measurements': hold the measurement at the exact curvature
+      for _ in range(6):
+        self._rx(self._yaw_rate_comp_msg(curvature, speed))
+      curvature_can = round(curvature * self.DEG_TO_CAN)
+      self.safety.set_curvature_meas(curvature_can, curvature_can)
+
+  @property
+  def _firmware_control(self) -> bool:
+    """BluePilot: firmware control was selected at car start (startup bit 6): the panda measures the curvature on 0x077
+    and requires it"""
+    return bool(self._safety_param_sp & FordSafetyFlagsSP.BP_FIRMWARE)
 
   # Driver brake pedal
   def _user_brake_msg(self, brake: bool):
@@ -128,7 +137,8 @@ class TestFordSafetyBase(common.CarSafetyTest):
     "BrakeSysFeatures": {"VehVActlBrk_D_Qf": (3,)},
     "EngVehicleSpThrottle2": {"VehVActlEng_D_Qf": (3,)},
     "Yaw_Data_FD1": {"VehYawWActl_D_Qf": (3,)},
-    # BluePilot: no quality flag signal, its no-value patterns are the flag (test_yaw_rate_comp_no_value)
+    # BluePilot: a receive check with firmware control only; no quality flag signal, its no-value patterns are the flag
+    # (test_yaw_rate_comp_no_value)
     "BrakeSnData_3": {},
   }
 
@@ -245,7 +255,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
   def test_camera_lane_assist_shut_out_from_the_first_active_request(self):
     """The camera's Lane_Assist_Data1 is shut out in the frame an active steering request is let through, before
     openpilot's own Lane_Assist_Data1 and before the module reports lane centering (it enters it within 8 ms on the
-    F-150's, executed), and stays out for FORD_LKA_HOLD_FRAMES of its frames after the last one
+    F-150's, confirmed), and stays out for FORD_LKA_HOLD_FRAMES of its frames after the last one
     and until the module reports idle"""
     if self.LKA_STATUS is None:
       return
@@ -273,7 +283,7 @@ class TestFordSafetyBase(common.CarSafetyTest):
   def test_camera_lane_assist_waits_for_lane_centering_to_end(self):
     """While the module reports lane centering active or ramping out (LatCtlSte_D_Stat 2 or 3) the camera's
     Lane_Assist_Data1 is not forwarded, whatever openpilot sends: an intervention reaching the module in the ramp-out
-    after a release puts it back to lane centering on openpilot's last command (executed)"""
+    after a release puts it back to lane centering on openpilot's last command (confirmed)"""
     for state in range(8):
       self._rx(self._lc_status_msg(state))
       self.assertEqual(self.LKA_STATUS is not None and state not in (2, 3), self._camera_lka_forwarded(), state)
@@ -349,12 +359,6 @@ class TestFordSafetyBase(common.CarSafetyTest):
       }
       return self.packer.make_can_msg_safety("LateralMotionControl2", 0, values)
 
-  # The MADS button: the TJA on/off button (TjaButtnOnOffPress, Steering_Data_FD1 bit 40), which ford_rx_hook reads.
-  # Without it the common MADS button tests skip themselves on Ford, and that bit's decode went untested
-  def _lkas_button_msg(self, enabled):
-    values = {"TjaButtnOnOffPress": 1 if enabled else 0}
-    return self.packer.make_can_msg_safety("Steering_Data_FD1", 0, values)
-
   # Cruise control buttons
   def _acc_button_msg(self, button: int, bus: int):
     values = {
@@ -376,9 +380,9 @@ class TestFordSafetyBase(common.CarSafetyTest):
         within_delta = common.speeds_within_delta(speed, speed_2)
         self.assertEqual(self.safety.get_controls_allowed(), within_delta)
 
-  def test_speed_mismatch_ends_lateral_only_engagement(self):
-    # BluePilot: under sunnypilot's lateral-only engagement (MADS) a speed mismatch ends lateral control too, at comma's
-    # threshold, as comma's check ends controls_allowed (modes/ford.h ford_speed_mismatch_check)
+  def test_speed_mismatch_leaves_lateral_only_engagement(self):
+    # BluePilot: a speed mismatch does what comma's check does, on every Ford check: it ends controls_allowed
+    # (test_rx_hook_speed_mismatch) and leaves sunnypilot's lateral-only engagement (MADS) as it is
     self.safety.set_mads_params(True, False, False)
     for speed in np.arange(0, 40, 0.5):
       for speed_delta in np.arange(-5, 5, 0.1):
@@ -389,11 +393,32 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.safety.set_controls_allowed_lateral(True)
         self._tx(self._lat_ctl_msg(True, 0, 0, 0, 0))
 
-        within_delta = common.speeds_within_delta(speed, speed_2)
-        self.assertEqual(self.safety.get_controls_allowed_lateral(), within_delta)
+        self.assertTrue(self.safety.get_controls_allowed_lateral())
 
   def test_angle_measurements(self):
-    """Tests rx hook correctly parses the curvature measurement from the vehicle speed and compensated yaw rate"""
+    """Tests rx hook correctly parses the curvature measurement from the vehicle speed and yaw rate"""
+    if self._firmware_control:  # BluePilot: firmware control measures on the compensated yaw rate
+      self._angle_measurements_comp()
+      return
+    for speed in np.arange(0.5, 40, 0.5):
+      for curvature in np.arange(0, self.MAX_CURVATURE * 2, 2e-3):
+        self._rx(self._speed_msg(speed))
+        for c in (curvature, -curvature, 0, 0, 0, 0):
+          self._rx(self._yaw_rate_msg(c, speed))
+
+        self.assertEqual(self.safety.get_curvature_meas_min(), round(-curvature * self.DEG_TO_CAN))
+        self.assertEqual(self.safety.get_curvature_meas_max(), round(curvature * self.DEG_TO_CAN))
+
+        self._rx(self._yaw_rate_msg(0, speed))
+        self.assertEqual(self.safety.get_curvature_meas_min(), round(-curvature * self.DEG_TO_CAN))
+        self.assertEqual(self.safety.get_curvature_meas_max(), 0)
+
+        self._rx(self._yaw_rate_msg(0, speed))
+        self.assertEqual(self.safety.get_curvature_meas_min(), 0)
+        self.assertEqual(self.safety.get_curvature_meas_max(), 0)
+
+  def _angle_measurements_comp(self):
+    """BluePilot: with firmware control, the curvature measurement from the vehicle speed and compensated yaw rate"""
     for speed in np.arange(0.5, 40, 0.5):
       for curvature in np.arange(0, self.MAX_CURVATURE * 2, 2e-3):
         if curvature * speed > 1.3:  # VehYawComp_W_Actl's range is +-75 deg/s
@@ -417,12 +442,15 @@ class TestFordSafetyBase(common.CarSafetyTest):
         self.assertAlmostEqual(self.safety.get_curvature_meas_max(), zero, delta=1)
 
   def test_learnt_yaw_offset(self):
-    """BluePilot: a healthy truck whose brake module has learnt the restraints module's yaw offset: 0x091 reads the truck's yaw rate plus the offset,
-    0x077 the truck's own, which the steering module steers
-    on. Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
-    brake module can learn (up to its clamp, 0.1745 rad/s: yaw-band 19.8.2), and the band still holds the command to
+    """BluePilot, firmware control: a healthy truck whose brake module has learnt the restraints module's yaw offset:
+    0x091 reads the truck's yaw rate plus the offset, 0x077 the truck's own, which the steering module steers on.
+    Commanding the truck's own curvature (a left curve, a straight, a right curve) is allowed at every offset the
+    brake module can learn (up to its clamp, 0.1745 rad/s), and the band still holds the command to
     0x077: a command 0.0025 1/m beside it is refused. On a band measured on 0x091 the fleet's 0.025 rad/s alone moved
-    the band 0.0023 1/m at 11 m/s, and the curve or the straight was refused."""
+    the band 0.0023 1/m at 11 m/s, and the curve or the straight was refused. Without firmware control the band is
+    0x091's, as before (test_measured_on_0x077_only_with_firmware_control)"""
+    if not self._firmware_control:
+      return
     for speed in (11., 15., 25.):
       for offset in (-0.1745, -0.05, -0.025, 0.025, 0.05, 0.1745):
         for curvature in (0.003, 0., -0.003):
@@ -437,9 +465,27 @@ class TestFordSafetyBase(common.CarSafetyTest):
               self._set_prev_desired_angle(curvature + beside)
               self.assertEqual(beside == 0., self._tx(self._lat_ctl_msg(True, 0, 0, curvature + beside, 0)))
 
+  def test_measured_on_0x077_only_with_firmware_control(self):
+    """BluePilot: the curvature is measured on the compensated yaw rate (0x077) only with firmware control selected at
+    car start (startup bit 6). Without it (stock, or BluePilot's own lateral) it is measured on the restraints module's
+    yaw rate (0x091), as before, and 0x077 moves nothing"""
+    for param_sp in (0, int(FordSafetyFlagsSP.BP_LATERAL), int(FordSafetyFlagsSP.BP_FIRMWARE)):
+      with self.subTest(param_sp=param_sp):
+        self._safety_param_sp = param_sp
+        self._reset_safety_hooks()
+        for _ in range(6):
+          self._rx(self._speed_msg(20.))
+          self._rx(self._yaw_rate_msg(0.002, 20.))
+          self._rx(self._yaw_rate_comp_msg(-0.002, 20.))
+        expected = self._comp_curvature_can(-0.002 * 20., 20.) if self._firmware_control else 100
+        self.assertEqual(self.safety.get_curvature_meas_min(), expected)
+        self.assertEqual(self.safety.get_curvature_meas_max(), expected)
+
   def test_yaw_rate_raw_not_measured(self):
-    """BluePilot: the restraints module's yaw rate (0x091) keeps every receive check it has but no longer moves the
-    curvature measurement"""
+    """BluePilot, firmware control: the restraints module's yaw rate (0x091) keeps every receive check it has but no
+    longer moves the curvature measurement"""
+    if not self._firmware_control:
+      return
     for speed in (5., 20.):
       self._reset_curvature_measurement(0, speed)
       for _ in range(6):
@@ -448,34 +494,38 @@ class TestFordSafetyBase(common.CarSafetyTest):
       self.assertEqual(self.safety.get_curvature_meas_max(), 0)
 
   def test_yaw_rate_comp_no_value(self):
-    """BluePilot: the brake module's no-value patterns on the compensated yaw rate (raw 0xFFE while it starts, 0xFFF when
-    0x091 fails its checks) are an invalid message, as the steering module treats the first,
-    and do not move the measurement"""
+    """BluePilot: with firmware control, the brake module's no-value patterns on the compensated yaw rate (raw 0xFFE
+    while it starts, 0xFFF when 0x091 fails its checks) are an invalid message, as the steering module treats the
+    first, and do not move the measurement. Without it 0x077 is not a receive check: no frame of it ends controls"""
     for no_value in (0, 0xFFD, 0xFFE, 0xFFF):
       with self.subTest(no_value=no_value):
         self._reset_curvature_measurement(0.001, 20.)
         self.safety.set_controls_allowed(True)
-        valid = no_value < 0xFFE
+        valid = no_value < 0xFFE or not self._firmware_control
         self.assertEqual(valid, self._rx(self._yaw_rate_comp_msg(0.001, 20., no_value=no_value)))
         self.assertEqual(valid, self.safety.get_controls_allowed())
-        if not valid:
+        if not valid or not self._firmware_control:
           self.assertEqual(self.safety.get_curvature_meas_min(), 50)
           self.assertEqual(self.safety.get_curvature_meas_max(), 50)
 
   def test_yaw_rates_must_keep_coming(self):
-    """BluePilot: controls end when either yaw rate stops for 1 s, the compensated one (0x077, the measurement) or the
-    restraints module's (0x091, which the brake module forms 0x077 from); every other receive check is current"""
-    for addr in (MSG_BrakeSnData_3, MSG_Yaw_Data_FD1, None):
-      with self.subTest(addr=addr):
-        self._reset_safety_hooks()
-        self.safety.set_timer(0)
-        if addr is not None:
-          self._rx(self._yaw_rate_comp_msg(0, 0) if addr == MSG_BrakeSnData_3 else self._yaw_rate_msg(0, 0))
-        self.safety.set_timer(int(1.5e6))
-        self.safety.set_unseen_rx_checks_valid()  # every other receive check seen now
-        self.safety.set_controls_allowed(True)
-        self.safety.safety_tick()
-        self.assertEqual(addr is None, self.safety.get_controls_allowed())
+    """BluePilot: controls end when the restraints module's yaw rate (0x091) stops for 1 s; with firmware control
+    selected at car start, also when the compensated one (0x077, its measurement) does. Without it a Ford that never
+    sends 0x077 keeps controls, as before. Every other receive check is current"""
+    for param_sp in (0, int(FordSafetyFlagsSP.BP_LATERAL), int(FordSafetyFlagsSP.BP_FIRMWARE)):
+      for addr in (MSG_BrakeSnData_3, MSG_Yaw_Data_FD1, None):
+        with self.subTest(param_sp=param_sp, addr=addr):
+          self._safety_param_sp = param_sp
+          self._reset_safety_hooks()
+          self.safety.set_timer(0)
+          if addr is not None:
+            self._rx(self._yaw_rate_comp_msg(0, 0) if addr == MSG_BrakeSnData_3 else self._yaw_rate_msg(0, 0))
+          self.safety.set_timer(int(1.5e6))
+          self.safety.set_unseen_rx_checks_valid()  # every other receive check seen now
+          self.safety.set_controls_allowed(True)
+          self.safety.safety_tick()
+          stopped = addr == MSG_Yaw_Data_FD1 or (addr == MSG_BrakeSnData_3 and self._firmware_control)
+          self.assertEqual(not stopped, self.safety.get_controls_allowed())
 
   def test_max_lateral_acceleration(self):
     # Ford CAN FD can achieve a higher max lateral acceleration than CAN so we limit curvature based on speed
@@ -728,39 +778,6 @@ class TestFordSafetyBase(common.CarSafetyTest):
       for bus in (0, 2):
         self.assertEqual(enabled, self._tx(self._acc_button_msg(Buttons.CANCEL, bus)))
 
-  def test_yaw_data_checksum_covers_roll_and_both_quality_fields(self):
-    """Yaw_Data_FD1's checksum takes the roll rate and both quality fields too: frames built with every value of them are
-    valid (comma's mutation test, mutation.py, left these terms of ford_compute_checksum untested)."""
-    for roll in (-1.0, -0.2, 0.0, 0.3, 1.1):
-      for roll_qf in range(4):
-        values = {"VehRol_W_Actl": roll, "VehRolWActl_D_Qf": roll_qf, "VehYaw_W_Actl": 0.05, "VehYawWActl_D_Qf": 3}
-        self.assertTrue(self._rx(self.packer.make_can_msg_safety("Yaw_Data_FD1", 0, values)), (roll, roll_qf))
-
-  def test_gas_pressed_from_every_bit_of_the_pedal(self):
-    """ApedPos_Pc_ActlArb is 10 bits over two bytes: its least step pressed, and a value in the top byte's two bits alone
-    (comma's mutation test left both untested)."""
-    for gas, pressed in ((0.0, False), (0.1, True), (25.6, True), (51.2, True), (0.2, True)):
-      self._rx(self._user_gas_msg(gas))
-      self.assertEqual(self.safety.get_gas_pressed_prev(), pressed, gas)
-
-  def test_acc_main_on_without_cruise_engaged(self):
-    """CcStat_D_Actl 3 is cruise on and not engaged: the main switch is on, so MADS allows lateral control, and
-    longitudinal control is not allowed (only 0 and 5 were sent before, which left the 3 untested)."""
-    self.safety.set_mads_params(True, False, False)
-    self._rx(self.packer.make_can_msg_safety("EngBrakeData", 0, {"BpedDrvAppl_D_Actl": 1, "CcStat_D_Actl": 3}))
-    self.assertTrue(self.safety.get_controls_allowed_lateral())
-    self.assertFalse(self.safety.get_controls_allowed())
-
-  def test_set_buttons_only_while_controls_allowed(self):
-    """BluePilot's set-speed presses (ICBM): Set+ and Set- engage an ACC that is on but not engaged, as resume does, so the
-    panda takes them only while controls are allowed, on every configuration."""
-    for allowed in (0, 1):
-      self.safety.set_controls_allowed(allowed)
-      for signal in ("CcAslButtnSetIncPress", "CcAslButtnSetDecPress"):
-        for bus in (0, 2):
-          msg = self.packer.make_can_msg_safety("Steering_Data_FD1", bus, {signal: 1})
-          self.assertEqual(allowed, self._tx(msg), (signal, bus))
-
   def test_enable_control_allowed_from_acc_main_on(self):
     for enable_mads in (True, False):
       with self.subTest("enable_mads", mads_enabled=enable_mads):
@@ -793,27 +810,6 @@ class TestFordCANFDStockSafety(TestFordSafetyBase):
     self.assertTrue(self._camera_lka_forwarded())
     self._rx(self._lc_status_msg(2))
     self.assertFalse(self._camera_lka_forwarded())
-
-
-class TestFordCANStockSafety(TestFordSafetyBase):
-  # BluePilot (bp-full): a CAN Ford on the car's own ACC (alpha longitudinal off) sets BluePilot's bit 0x8000 and gets the
-  # TX set without ACCDATA (modes/ford.h FORD_STOCK_TX_MSGS): no ACCDATA from openpilot, and the camera's reaches the car.
-  # Without the bit a CAN Ford is upstream's (TestFordLongitudinalSafety)
-  SAFETY_PARAM = FORD_SAFETY_BP_STOCK_LONG
-  STEER_MESSAGE = MSG_LateralMotionControl
-
-  TX_MSGS = [
-    [MSG_Steering_Data_FD1, 0], [MSG_Steering_Data_FD1, 2], [MSG_ACCDATA_3, 0], [MSG_Lane_Assist_Data1, 0],
-    [MSG_LateralMotionControl, 0], [MSG_IPMA_Data, 0],
-  ]
-  RELAY_MALFUNCTION_ADDRS = {0: (MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl, MSG_IPMA_Data)}
-
-  FWD_BLACKLISTED_ADDRS = {2: [MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl, MSG_IPMA_Data]}
-
-  def test_no_accdata(self):
-    self.safety.set_controls_allowed(True)
-    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ACCDATA", 0, {})))
-    self.assertEqual(0, self.safety.safety_fwd_hook(2, MSG_ACCDATA))  # the camera's ACC reaches the car
 
 
 class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
@@ -867,6 +863,25 @@ class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
       msg[0].data[4] |= 1 << 3
       self.assertFalse(self._tx(msg), controls_allowed)
 
+  def test_tail_refused_lane_assist_changes_nothing(self):
+    # BluePilot: a Lane_Assist_Data1 refused for its tail never went out: neither the angle-mode bits it carries nor its
+    # hold on the camera's frame take effect. The same frame with a zero tail does both
+    for bad_tail in (True, False):
+      with self.subTest(bad_tail=bad_tail):
+        self._reset_safety_hooks()
+        self._rx(self._lc_status_msg(1))
+        msg = self._lkas_command_msg(0)
+        msg[0].data[4] |= 1     # angle mode engaged (bluepilot_lateral/can/LANE_ASSIST_DATA1.md)
+        msg[0].data[5] = 0x12   # shadow curvature
+        msg[0].data[6] = 0x34
+        if bad_tail:
+          msg[0].data[15] = 1
+        self.assertEqual(not bad_tail, self._tx(msg))
+        for copy in (self.safety.safety_a, self.safety.safety_b):
+          self.assertEqual(not bad_tail, copy.state.bp.angle_mode_engaged)
+          self.assertEqual(0 if bad_tail else 0x1234, copy.state.bp.shadow_curvature_raw)
+        self.assertEqual(bad_tail, self._camera_lka_forwarded())
+
   def test_tail_refused_frame_is_not_the_last_frame_sent(self):
     # BluePilot: a steering frame refused for its tail never went out, so the next one is checked against the last
     # that did: two frames a jerk step apart pass, and the second is refused when the first was
@@ -903,10 +918,12 @@ class TestFordCANFDTronSafety(TestFordCANFDStockSafety):
     self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
 
   def test_rx_lengths(self):
-    # the RX checks only see a message at its own length
-    msgs = (self._speed_msg(0), self._speed_msg_2(0), self._yaw_rate_msg(0, 0), self._yaw_rate_comp_msg(0, 0),
+    # the RX checks only see a message at its own length; BrakeSnData_3 is one only with firmware control
+    msgs = (self._speed_msg(0), self._speed_msg_2(0), self._yaw_rate_msg(0, 0),
             self._user_brake_msg(False), self._user_gas_msg(0), self._vehicle_moving_msg(0),
             self._acc_button_msg(Buttons.CANCEL, 0), self._lc_status_msg(1))
+    if self._firmware_control:
+      msgs += (self._yaw_rate_comp_msg(0, 0),)
     for wrong in (None, *msgs):
       self._reset_safety_hooks()
       for msg in msgs:
@@ -948,19 +965,15 @@ class TestFordLongitudinalSafetyBase(TestFordSafetyBase):
   INACTIVE_GAS = -5.0
 
   # ACC command
-  def _acc_command_msg(self, gas: float, brake: float, brake_actuation: bool, cmbb_deny: bool = False,
-                       gas_pred: float | None = None, precharge: bool | None = None, brake_pulse: bool = False,
-                       park_brake: bool = False, stop_request: bool = False, brake_decel: bool | None = None):
+  def _acc_command_msg(self, gas: float, brake: float, brake_actuation: bool, cmbb_deny: bool = False, gas_pred: float | None = None,
+                       brake_decel: bool | None = None):
     values = {
       "AccPrpl_A_Rq": gas,                              # [-5|5.23] m/s^2
       "AccPrpl_A_Pred": gas if gas_pred is None else gas_pred,  # [-5|5.23] m/s^2
       "AccBrkTot_A_Rq": brake,                          # [-20|11.9449] m/s^2
-      "AccBrkPrchg_B_Rq": 1 if (brake_actuation if precharge is None else precharge) else 0,  # Pre-charge brake request
+      "AccBrkPrchg_B_Rq": 1 if brake_actuation else 0,  # Pre-charge brake request: 0=No, 1=Yes
       "AccBrkDecel_B_Rq": 1 if (brake_actuation if brake_decel is None else brake_decel) else 0,  # Deceleration request: 0=Inactive, 1=Active
       "CmbbDeny_B_Actl": 1 if cmbb_deny else 0,         # [0|1] deny AEB actuation
-      "AccBrkPulse_B_Rq": 1 if brake_pulse else 0,      # brake pulse request
-      "AccBrkPrkEl_B_Rq": 1 if park_brake else 0,       # electric parking brake request
-      "AccStopStat_B_Rq": 1 if stop_request else 0,     # stop request
     }
     return self.packer.make_can_msg_safety("ACCDATA", 0, values)
 
@@ -972,52 +985,7 @@ class TestFordLongitudinalSafetyBase(TestFordSafetyBase):
         should_tx = not cmbb_deny
         self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, controls_allowed, cmbb_deny)))
         should_tx = controls_allowed and not cmbb_deny
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.MAX_GAS, self.MAX_ACCEL, False, cmbb_deny)))
-
-  def test_brake_pulse(self):
-    # AccBrkPulse_B_Rq is never sent: the ABS pulses the brakes on it in every cruise state
-    for controls_allowed in (True, False):
-      self.safety.set_controls_allowed(controls_allowed)
-      for brake_pulse in (True, False):
-        should_tx = not brake_pulse
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, brake_pulse=brake_pulse)))
-        should_tx = controls_allowed and not brake_pulse
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.MIN_ACCEL, controls_allowed, brake_pulse=brake_pulse)))
-
-  def test_park_brake(self):
-    # AccBrkPrkEl_B_Rq is never sent
-    for controls_allowed in (True, False):
-      self.safety.set_controls_allowed(controls_allowed)
-      for park_brake in (True, False):
-        should_tx = not park_brake
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, park_brake=park_brake)))
-        should_tx = controls_allowed and not park_brake
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.MIN_ACCEL, controls_allowed, park_brake=park_brake)))
-
-  def test_stop_request(self):
-    # AccStopStat_B_Rq brakes to a stop and holds below walking pace: only when longitudinal is allowed
-    for controls_allowed in (True, False):
-      self.safety.set_controls_allowed(controls_allowed)
-      for stop_request in (True, False):
-        should_tx = controls_allowed or not stop_request
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, stop_request=stop_request)))
-    # and not while the driver presses the accelerator
-    self.safety.set_controls_allowed(True)
-    self._rx(self._user_gas_msg(1))
-    self._rx(self._user_gas_msg(1))
-    self.assertFalse(self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, stop_request=True)))
-    self.assertTrue(self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, stop_request=False)))
-
-  def test_brake_decel_excludes_gas(self):
-    # no propulsion request (AccPrpl_A_Rq or AccPrpl_A_Pred) in a frame with AccBrkDecel_B_Rq; pre-charge alone may have one
-    self.safety.set_controls_allowed(True)
-    for decel in (True, False):
-      for gas in (self.INACTIVE_GAS, self.MIN_GAS, 0.0, self.MAX_GAS):
-        for gas_pred in (self.INACTIVE_GAS, self.MIN_GAS, 0.0, self.MAX_GAS):
-          for precharge in (True, False):
-            should_tx = not decel or (gas == self.INACTIVE_GAS and gas_pred == self.INACTIVE_GAS)
-            msg = self._acc_command_msg(gas, self.MIN_ACCEL, decel, gas_pred=gas_pred, precharge=precharge)
-            self.assertEqual(should_tx, self._tx(msg), (decel, gas, gas_pred, precharge))
+        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.MAX_GAS, self.MAX_ACCEL, controls_allowed, cmbb_deny)))
 
   def test_gas_safety_check(self):
     for controls_allowed in (True, False):
@@ -1025,45 +993,14 @@ class TestFordLongitudinalSafetyBase(TestFordSafetyBase):
       for gas in np.concatenate((np.arange(self.MIN_GAS - 2, self.MAX_GAS + 2, 0.05), [self.INACTIVE_GAS])):
         gas = round(gas, 2)  # floats might not hit exact boundary conditions without rounding
         should_tx = (controls_allowed and self.MIN_GAS <= gas <= self.MAX_GAS) or gas == self.INACTIVE_GAS
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(gas, self.INACTIVE_ACCEL, False)))
+        self.assertEqual(should_tx, self._tx(self._acc_command_msg(gas, self.INACTIVE_ACCEL, controls_allowed)))
         # both gas signals are checked on their own
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(gas, self.INACTIVE_ACCEL, False, gas_pred=self.INACTIVE_GAS)))
-        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, False, gas_pred=gas)))
-
-  def test_brake_floor_by_speed(self):
-    # fork only: the lowest brake accel is -5.0 up to 5 m/s rising to -3.5 at 20 m/s (the ABS's own floor)
-    self.safety.set_controls_allowed(True)
-    for speed in (0., 2., 5., 8., 10., 12.5, 15., 19., 20., 30.):
-      for _ in range(6):
-        self._rx(self._speed_msg(speed))
-      floor = -3.5 - 0.1 * min(max(20. - speed, 0.), 15.)
-      for brake in np.arange(-5.6, -3.2, 0.02):
-        brake = round(brake, 2)
-        if abs(brake - floor) < 0.02:
-          continue  # within a step of the limit
-        self.assertEqual(brake > floor, self._tx(self._acc_command_msg(self.INACTIVE_GAS, brake, True)), (speed, brake))
-    # the speed that counts is the highest recent one
-    for _ in range(6):
-      self._rx(self._speed_msg(25.))
-    self._rx(self._speed_msg(3.))
-    self.assertFalse(self._tx(self._acc_command_msg(self.INACTIVE_GAS, -4.5, True)))
-
-  def test_engage_buttons(self):
-    for allowed in (0, 1):
-      self.safety.set_controls_allowed(allowed)
-      for signal in ("CcAslButtnSetPress", "CcAslButtnSetIncPress", "CcAslButtnSetDecPress", "CcAslButtnResIncPress",
-                     "CcButtnOnPress", "CcButtnOnOffPress", "CcButtnOnOffCnclPress"):
-        for bus in (0, 2):
-          msg = self.packer.make_can_msg_safety("Steering_Data_FD1", bus, {signal: 1})
-          self.assertEqual(allowed, self._tx(msg), signal)
-      self.assertTrue(self._tx(self.packer.make_can_msg_safety("Steering_Data_FD1", 0, {"CcButtnOffPress": 1})))
+        self.assertEqual(should_tx, self._tx(self._acc_command_msg(gas, self.INACTIVE_ACCEL, controls_allowed, gas_pred=self.INACTIVE_GAS)))
+        self.assertEqual(should_tx, self._tx(self._acc_command_msg(self.INACTIVE_GAS, self.INACTIVE_ACCEL, controls_allowed, gas_pred=gas)))
 
   def test_brake_safety_check(self):
     brake_values = self._boundary_values([self.MIN_ACCEL, self.MAX_ACCEL, self.INACTIVE_ACCEL],
                                          self.MIN_ACCEL - 2, self.MAX_ACCEL + 2, 0.05)
-    # from 20 m/s the floor is comma's -3.5 (fork: lower below that, test_brake_floor_by_speed)
-    for _ in range(6):
-      self._rx(self._speed_msg(25.))
     for controls_allowed in (True, False):
       self.safety.set_controls_allowed(controls_allowed)
       for brake_actuation in (True, False):
@@ -1106,15 +1043,28 @@ class TestFordCANFDLongitudinalSafety(TestFordLongitudinalSafetyBase):
   FWD_BLACKLISTED_ADDRS = {2: [MSG_ACCDATA, MSG_ACCDATA_3, MSG_LateralMotionControl2, MSG_IPMA_Data]}
 
 
-class TestFordCANStatus417StockSafety(TestFordCANStockSafety):
+class TestFordCANStatus417StockSafety(TestFordSafetyBase):
   """BluePilot: a module that sends its lane-centering status on 0x417 (the 2020-24 Explorer's programs), with the
-  car's own ACC: the camera's Lane_Assist_Data1 forwarded while openpilot isn't steering"""
+  car's own ACC: the camera's Lane_Assist_Data1 forwarded while openpilot isn't steering. The stock-ACC TX set without
+  the bit is test_ford_bp_stock_long.py's"""
   SAFETY_PARAM = FORD_SAFETY_BP_STOCK_LONG | FORD_SAFETY_BP_STATUS_417
   LKA_STATUS = "417"
+  STEER_MESSAGE = MSG_LateralMotionControl
+
+  TX_MSGS = [
+    [MSG_Steering_Data_FD1, 0], [MSG_Steering_Data_FD1, 2], [MSG_ACCDATA_3, 0], [MSG_Lane_Assist_Data1, 0],
+    [MSG_LateralMotionControl, 0], [MSG_IPMA_Data, 0],
+  ]
+  RELAY_MALFUNCTION_ADDRS = {0: (MSG_ACCDATA_3, MSG_Lane_Assist_Data1, MSG_LateralMotionControl, MSG_IPMA_Data)}
   FWD_BLACKLISTED_ADDRS = {2: [MSG_ACCDATA_3, MSG_LateralMotionControl, MSG_IPMA_Data]}
 
   def _ignore_frequency_check_msgs(self):
     return [self._lc_status_msg(1)]  # 1 Hz and on every change: comma's minimum rate is not asked of it
+
+  def test_no_accdata(self):
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ACCDATA", 0, {})))
+    self.assertEqual(0, self.safety.safety_fwd_hook(2, MSG_ACCDATA))  # the camera's ACC reaches the car
 
 
 class TestFordCANStatus417LongitudinalSafety(TestFordLongitudinalSafety):

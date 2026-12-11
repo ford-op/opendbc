@@ -104,7 +104,7 @@ class TestSixteenByteIdentities(unittest.TestCase):
         bus0 = {Ecu.eps: eps, Ecu.fwdCamera: camera, Ecu.fwdRadar: radar}
         self.assertEqual(match_fw_to_car(car_fw(bus0, bus0), VIN_UNKNOWN, log=False)[1], set())
 
-  def test_the_2025_26_expedition_and_navigator_stay_unrecognised(self):
+  def test_the_2025_26_expedition_and_navigator_stay_unrecognized(self):
     # RL14-14D003-AC and the F-150's cameras, but an SL1T radar (eight vehicle records): no row (data files RL14-14D007-AE /
     # -EE), on no platform, exact or fuzzy
     for camera in ("SJ8T-14H102-ABR", "SJ8T-14H102-ABS", "SJ8T-14H102-ABM"):

@@ -55,28 +55,6 @@ ECU_PART_NUMBER = {
 
 
 class TestFordCarState(unittest.TestCase):  # BluePilot
-  def test_column_torque_is_the_middle_of_the_modules_step(self):
-    """The 2021-23 F-150's steering module packs its column torque as trunc((torque + 7.9375) * 16) (its packer,
-    read from the firmware), and the DBC decodes raw * 0.0625 - 8, so a decoded b is a torque in [b + 1/16, b + 2/16).
-    The car state takes the middle, b + 3/32 Nm, so the driver's 1 Nm counts the same both ways: pressed from a
-    torque of 1.0 Nm either way, where the decoded value alone pressed from 1.125 one way and 0.9375 the other."""
-    from opendbc.can import CANPacker
-    from opendbc.car import Bus
-    from opendbc.car.can_definitions import CanData
-    from opendbc.car.ford.interface import CarInterface
-    from opendbc.car.ford.values import DBC
-    CP = CarInterface.get_non_essential_params(CAR.FORD_F_150_MK14)
-    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.FORD_F_150_MK14)
-    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
-    for raw, pressed in ((128, False), (142, False), (143, True), (111, False), (110, True)):
-      with self.subTest(raw=raw):
-        CI = CarInterface(CP, CP_SP)
-        addr, dat, bus = packer.make_can_msg("EPAS_INFO", 0, {"SteeringColumnTorque": raw * 0.0625 - 8})
-        for frame in range(10):  # the car state holds a press for 5 frames
-          CS, _ = CI.update([(frame * 10_000_000, [CanData(addr, dat, bus)])])
-        self.assertEqual(CS.steeringPressed, pressed)
-        self.assertAlmostEqual(CS.steeringTorque, raw * 0.0625 - 8 + 3 / 32)
-
   def test_the_steering_frames_the_panda_returned_reach_the_car_state_in_order(self):
     """pandad returns each frame the panda put on the bus on its bus + 0x80 and each one it refused on its bus + 0xC0, in
     the order the panda handled them; the car state keeps the steering frames among them, bytes and which (for BluePilot
@@ -91,54 +69,6 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     CI.update([(10_000_000, frames)])
     self.assertEqual(ford_state(CI).steering_returns, [(b'\x01' * 8, True), (b'\x03' * 8, False), (b'\x05' * 8, True)])
     self.assertEqual(ford_state(CI).steering_tx_blocked, 1)
-
-  def test_column_torque_offset_only_where_the_packer_is_read(self):
-    """The offset rests on the packer of the F-150 family's programs (F-150 2021-26, Lightning, Ranger). On a platform whose packer
-    is not read (the Explorer here) the decode is taken as it is: 1.0 Nm is not pressed, 1.0625 Nm is."""
-    from opendbc.can import CANPacker
-    from opendbc.car import Bus
-    from opendbc.car.can_definitions import CanData
-    from opendbc.car.ford.carstate import STEERING_TORQUE_DECODE_OFFSET_CARS
-    from opendbc.car.ford.interface import CarInterface
-    from opendbc.car.ford.values import DBC
-    self.assertEqual(STEERING_TORQUE_DECODE_OFFSET_CARS, {str(CAR.FORD_F_150_MK14), str(CAR.FORD_F_150_LIGHTNING_MK1),
-                                                          str(CAR.FORD_RANGER_MK2)})
-    CP = CarInterface.get_non_essential_params(CAR.FORD_EXPLORER_MK6)
-    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.FORD_EXPLORER_MK6)
-    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
-    for raw, pressed in ((144, False), (145, True), (112, False), (111, True)):
-      with self.subTest(raw=raw):
-        CI = CarInterface(CP, CP_SP)
-        addr, dat, bus = packer.make_can_msg("EPAS_INFO", 0, {"SteeringColumnTorque": raw * 0.0625 - 8})
-        for frame in range(10):
-          CS, _ = CI.update([(frame * 10_000_000, [CanData(addr, dat, bus)])])
-        self.assertEqual(CS.steeringPressed, pressed)
-        self.assertAlmostEqual(CS.steeringTorque, raw * 0.0625 - 8)
-
-  def test_column_torque_offset_on_a_bc_truck(self):
-    """A 2021-23 F-150 on steering software BC packs the column torque with BD's packer (the same 183 instructions), so it
-    gets the same +3/32 Nm as BD, also while its module has no row of its own and comma's stock code steers it."""
-    from opendbc.can import CANPacker
-    from opendbc.car import Bus
-    from opendbc.car.can_definitions import CanData
-    from opendbc.car.ford.carstate import STEERING_TORQUE_DECODE_OFFSET
-    from opendbc.car.ford.interface import CarInterface
-    from opendbc.car.ford.values import DBC
-    from opendbc.bluepilot_lateral.core.strategy import FALLBACK_ROW, DID_DATA_FILE, DID_STRATEGY, match_car
-    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
-    F150_BC = ("ML3V-14D003-BC", "ML34-14D007-BDH")
-    CP = CarInterface.get_non_essential_params(CAR.FORD_F_150_MK14)
-    CP.carFw = ford_fw_entries({DID_STRATEGY: F150_BC[0].encode() + b"\x00" * 10, DID_DATA_FILE: F150_BC[1].encode() + b"\x00" * 9})
-    self.assertIs(match_car(CP).plan, FALLBACK_ROW)
-    CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.FORD_F_150_MK14)
-    packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
-    for raw in (111, 112, 128, 144, 145):
-      with self.subTest(raw=raw):
-        CI = CarInterface(CP, CP_SP)
-        addr, dat, bus = packer.make_can_msg("EPAS_INFO", 0, {"SteeringColumnTorque": raw * 0.0625 - 8})
-        for frame in range(10):
-          CS, _ = CI.update([(frame * 10_000_000, [CanData(addr, dat, bus)])])
-        self.assertAlmostEqual(CS.steeringTorque, raw * 0.0625 - 8 + STEERING_TORQUE_DECODE_OFFSET)
 
   def test_update_takes_one_packet_as_comma_does(self):
     """comma's car interfaces take one CAN packet (timestamp, frames) as well as a list of them (CANParser.update wraps a
@@ -297,6 +227,7 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
     at car init on the modules that send it there, never on CAN FD nor on another module"""
     from opendbc.car import gen_empty_fingerprint
     from opendbc.car.ford.interface import CarInterface
+    from opendbc.sunnypilot.car.interfaces import setup_interfaces
     from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
     from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
     FORD_SAFETY_BP_STATUS_417 = 0x100  # interfaces_ext.FORD_SAFETY_BP_STATUS_417, modes/ford.h FORD_PARAM_BP_STATUS_417
@@ -306,22 +237,83 @@ class TestFordCarState(unittest.TestCase):  # BluePilot
       for alpha_long in (False, True):
         car_fw = ford_fw_entries({DID_STRATEGY: module[0].encode() + b"\x00" * 10, DID_DATA_FILE: module[1].encode() + b"\x00" * 9})
         CP = CarInterface.get_params(car, gen_empty_fingerprint(), car_fw, alpha_long, False, False)
+        CP.carFw = car_fw  # as car_helpers.get_car sets it, before car init
+        setup_interfaces(CarInterface, CP, CarInterface.get_params_sp(CP, car, gen_empty_fingerprint(), car_fw, alpha_long, False, False))
         self.assertEqual(bool(CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_STATUS_417), expected, (module, alpha_long))
 
+  def test_the_panda_and_the_car_code_read_0x417_from_one_firmware_list(self):
+    """The panda's 0x417 bit and the car code's own reads of the module's status decide from the same list: the one car
+    init leaves in CarParams.carFw, with the part numbers the module last answered given back when it missed them at
+    this start. An Explorer whose module misses F188 at a start (strategy given back from the last answer) otherwise
+    stops its own Lane_Assist_Data1 while idle with the panda still blocking the camera's: nothing reaches the module"""
+    from typing import Any
+    from opendbc.car import gen_empty_fingerprint
+    from opendbc.car.ford.carcontroller import CarController
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.strategy import DID_DATA_FILE, DID_STRATEGY
+    from opendbc.bluepilot_lateral.hosts.sunnypilot.safety_param import LAST_ANSWER_PARAM
+    from opendbc.bluepilot_lateral.tests.harness import ford_fw_entries
+    from opendbc.sunnypilot.car.interfaces import setup_interfaces
+    FORD_SAFETY_BP_STATUS_417 = 0x100  # interfaces_ext.FORD_SAFETY_BP_STATUS_417, modes/ford.h FORD_PARAM_BP_STATUS_417
+    vin = "test-explorer-1"
+    al = ("L1MC-14D003-AL", "MB5C-14D007-BA")  # sends its status on 0x417
+    record = {LAST_ANSWER_PARAM: {"vin": vin, "strategy": al[0], "dataFile": al[1]}}
+    data_file_only = {DID_DATA_FILE: al[1].encode() + b"\x00" * 9}
+    both = {DID_STRATEGY: al[0].encode() + b"\x00" * 10, **data_file_only}
+    cases: list[tuple[dict, dict[str, Any], bool]] = [(data_file_only, record, True),  # F188 missed, given back
+                                                      (data_file_only, {}, False),     # F188 missed, no record
+                                                      (both, {}, True)]
+    for answers, params, expected in cases:
+      with self.subTest(answers=sorted(answers), params=bool(params)):
+        car_fw = ford_fw_entries(answers)
+        CP = CarInterface.get_params(CAR.FORD_EXPLORER_MK6, gen_empty_fingerprint(), car_fw, False, False, False)
+        CP.carVin, CP.carFw = vin, car_fw  # as car_helpers.get_car sets them
+        CP_SP = CarInterface.get_params_sp(CP, CAR.FORD_EXPLORER_MK6, gen_empty_fingerprint(), car_fw, False, False, False)
+        setup_interfaces(CarInterface, CP, CP_SP, [params])
+        CI = CarInterface(CP, CP_SP)
+        CC = CI.CC
+        assert isinstance(CC, CarController)
+        self.assertEqual(bool(CP.safetyConfigs[-1].safetyParam & FORD_SAFETY_BP_STATUS_417), expected)
+        self.assertEqual(CC.bp_lka.status_read, expected)
+        self.assertEqual(ford_state(CI).limit_status_0x417, expected)
+
+  def test_0x077_is_required_only_with_firmware_control(self):
+    """The brake module's compensated yaw rate (0x077) is a required message of the car state only when firmware control
+    was selected at car start (startup bit 6); otherwise the car state does not parse it, as before, and a Ford that
+    does not send it engages as before. The 16-byte (TRON) platforms the same"""
+    from opendbc.car import Bus
+    from opendbc.car.ford.interface import CarInterface
+    from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
+    for car in (CAR.FORD_F_150_MK14, CAR.FORD_MUSTANG_MACH_E_MK1, CAR.FORD_F_150_MK14_5, CAR.FORD_EXPLORER_MK6_5):
+      for param_sp, required in ((0, False), (int(FordSafetyFlagsSP.BP_LATERAL), False),
+                                 (int(FordSafetyFlagsSP.BP_FIRMWARE), True)):
+        with self.subTest(car=str(car), param_sp=param_sp):
+          CP = CarInterface.get_non_essential_params(car)
+          CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+          CP_SP.safetyParam = param_sp
+          states = CarState.get_can_parsers(CP, CP_SP)[Bus.pt].message_states
+          self.assertEqual(required, 0x77 in states)
+          if required:
+            self.assertFalse(states[0x77].ignore_alive)
+
   def test_the_compensated_yaw_rate_is_read_from_0x077(self):
-    """The brake module's compensated yaw rate (0x077, deg/s on the wire), what every steering module run steers on, in
-    rad/s for the fallback's band (yaw_rate_meas): the last sample with a value, held over the power-up pattern (raw
-    0xFFE) and a late frame, as the panda holds its measurement (modes/ford.h), and 0 before any."""
+    """With firmware control selected: the brake module's compensated yaw rate (0x077, deg/s on the wire), what every
+    steering module run steers on, in rad/s for the band on its rows without path angle (yaw_rate_meas): the last sample
+    with a value, held over the power-up pattern (raw 0xFFE) and a late frame, as the panda holds its measurement
+    (modes/ford.h), and 0 before any."""
     import math
     from opendbc.can import CANPacker
     from opendbc.car import Bus
     from opendbc.car.can_definitions import CanData
     from opendbc.car.ford.interface import CarInterface
     from opendbc.car.ford.values import DBC
+    from opendbc.bluepilot_lateral.core.values_ext import FordSafetyFlagsSP
     for car in (CAR.FORD_F_150_MK14, CAR.FORD_EXPLORER_MK6):
       with self.subTest(car=str(car)):
         CP = CarInterface.get_non_essential_params(car)
-        CI = CarInterface(CP, CarInterface.get_non_essential_params_sp(CP, car))
+        CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+        CP_SP.safetyParam = int(FordSafetyFlagsSP.BP_FIRMWARE)
+        CI = CarInterface(CP, CP_SP)
         packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
         CI.update([(0, [])])
         self.assertEqual(ford_state(CI).yaw_rate_meas, 0.0)
@@ -345,7 +337,7 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
   def _sent(self, car, switched_off: bool, v: float = 25.0, yaw_offset: float = 0.0) -> list[float]:
     """comma's stock path of the car controller (no BluePilot lateral) for 1 s at v (25 m/s), a 0.002 1/m request on the
     measured curvature: the curvature on the wire at each steering frame. yaw_offset: what the restraints module's yaw
-    rate (0x091) reads over the truck's, which the compensated one (0x077) carries."""
+    rate (0x091, CarState.yawRate) reads over the truck's."""
     from opendbc.can import CANPacker, CANParser
     from opendbc.car import Bus, structs
     from opendbc.car.ford.carcontroller import CarController
@@ -364,8 +356,6 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
     class CS:
       out = structs.CarState(vEgo=v, vEgoRaw=v, yawRate=-request * v + yaw_offset,
                              cruiseState=structs.CarState.CruiseState(available=True)).as_reader()
-      yaw_rate_meas = -request * v
-      yaw_rate_meas_speeds = (v,)
       buttons_stock_values = {s: 0 for s in stub['Steering_Data_FD1'].sigs}
       acc_tja_status_stock_values = {s: 0 for s in stub['ACCDATA_3'].sigs}
       lkas_status_stock_values = {s: 0 for s in stub['IPMA_Data'].sigs}
@@ -383,28 +373,15 @@ class TestFordFallbackCarController(unittest.TestCase):  # BluePilot
     self.assertEqual(len(sent), 20)
     return sent
 
-  def test_the_fallback_sends_the_request_without_extra_smoothing(self):
-    """The fallback (BluePilot lateral not switched off, a module without a row) leaves comma's smoothing out on the
-    F-150 and the Bronco Sport (anti_overshoot: a 5 s low-pass above 10 m/s): at 25 m/s the request is on the wire
-    within 0.5 s (the rate limit's steps), where comma's smoothing stops 0.1 m/s^2 short (its dead zone) and closes the
-    rest over 5 s. The Explorer never had it."""
-    for car in (CAR.FORD_F_150_MK14, CAR.FORD_BRONCO_SPORT_MK1, CAR.FORD_EXPLORER_MK6):
-      with self.subTest(car=car):
-        sent = self._sent(car, switched_off=False)
-        self.assertAlmostEqual(sent[-1], 0.002, delta=2e-5)  # the signal's resolution
-        self.assertLess(sent.index(next(c for c in sent if abs(c - 0.002) < 2e-5)), 10)
-
-  def test_a_learnt_yaw_offset_does_not_hold_the_curve_back(self):
-    """A healthy truck whose brake module has learnt the restraints module's yaw offset:
-    0x091 reads 0.025 rad/s (the fleet's largest, the 2021 Explorer's) over the truck's yaw rate, 0x077 the truck's own.
-    The band around the measured curvature is on 0x077, as the panda's: at 11 m/s the 0.002 1/m request is on the wire,
-    where a band on 0x091 sat 0.0023 1/m off the truck and held a left curve short (0.0017 1/m) and pulled a straight
-    into a right one. Both offsets, both ways of the fallback."""
+  def test_the_band_is_on_the_restraints_modules_yaw_rate(self):
+    """comma's band around the measured curvature, as comma wrote it: on CarState.yawRate (0x091), as the panda's stock
+    check measures it. At 11 m/s with 0x091 reading 0.025 rad/s over the truck the band sits 0.00227 1/m off the
+    truck: the 0.002 1/m request is held at 0.00173 (offset +0.025) or pulled to 0.00227 (offset -0.025)"""
     for switched_off in (False, True):
-      for yaw_offset in (0.025, -0.025):
+      for yaw_offset, expected in ((0.025, 0.00173), (-0.025, 0.00227)):
         with self.subTest(switched_off=switched_off, yaw_offset=yaw_offset):
           sent = self._sent(CAR.FORD_EXPLORER_MK6, switched_off, v=11.0, yaw_offset=yaw_offset)
-          self.assertAlmostEqual(sent[-1], 0.002, delta=2e-5)
+          self.assertAlmostEqual(sent[-1], expected, delta=2e-5)
 
   def test_with_bluepilot_lateral_switched_off_it_is_commas_code(self):
     """"Disable BP Lateral Control" on: comma's stock car controller as comma wrote it, its smoothing included, on the
@@ -619,8 +596,8 @@ class TestFordTron(unittest.TestCase):
 
   def test_other_canfd_platforms_as_main(self):
     # BluePilot: the change reaches no other platform: with a 16-byte camera dashcam only ("SecOC is unsupported"), with
-    # an 8-byte camera steered, parameter CANFD either way (equal to main on all 21 cells of the earlier executed
-    # blast radius: 7 platforms, the two logged 16-byte cameras and the 2025 one set to 8)
+    # an 8-byte camera steered, parameter CANFD either way (as on main, for all 7 platforms with each of these four
+    # camera fingerprints)
     for platform in self.OTHER_CANFD_PLATFORMS:
       for camera_fingerprint, dashcam in ((self.CAMERA_16, True), ({0x3d6: 16, 0x186: 8}, True), ({0x3d6: 8, 0x186: 16}, True),
                                           (self.CAMERA_8, False)):

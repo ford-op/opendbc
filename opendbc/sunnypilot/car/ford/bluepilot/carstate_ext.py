@@ -75,7 +75,7 @@ def _canfd_automatic(CP) -> bool:
 
 
 def can_messages(CP) -> tuple[list, list]:
-  """(powertrain, camera) messages to register with BP7's frequencies before anything reads them:
+  """(powertrain, camera) messages to register with fixed frequencies (BP7's, and IPMA_Data's) before anything reads them:
   a message first read without one is required, and a car without it would lose CAN validity.
   nan = optional (never required to arrive)."""
   pt = [("BCM_Lamp_Stat_FD1", float('nan'))]
@@ -185,21 +185,6 @@ class CarStateExt:
 
     self.cruise_enabled_prev = cruise_enabled
     self.button_events = button_events
-
-  @staticmethod
-  def cluster_speed(cp, v_ego_raw: float) -> float:
-    """CAN FD: the speed the cluster shows, m/s (BP5's scaling). The cluster scales the vehicle speed up by
-    DISPLAY_SPEED_SCALING (100-107.5 %) and adds DISPLAY_SPEED_OFFSET (0-3.5 km/h), so it reads above vEgo, by about
-    1 mph at highway speed. 0 until the scaling has arrived: the base interface then shows vEgo.
-
-    The speed scaled is the ABS speed (vEgoRaw, Veh_V_ActlBrk), already required on every Ford. BP5 scaled the engine's
-    (EngVehicleSpThrottle2.Veh_V_ActlEng), within 0.1 % of it; on the 2025-26 F-150 that frame's counter is not where the
-    DBC has it, so registering it fails the counter check on every frame and takes CAN validity with it."""
-    if not cp.ts_nanos["Cluster_Info_3_FD1"]["DISPLAY_SPEED_SCALING"]:
-      return 0.0
-    cluster = cp.vl["Cluster_Info_3_FD1"]
-    kph = cluster["DISPLAY_SPEED_SCALING"] / 100 * v_ego_raw * CV.MS_TO_KPH + cluster["DISPLAY_SPEED_OFFSET"]
-    return kph * CV.KPH_TO_MS
 
   @staticmethod
   def canfd_is_metric(cp_cam) -> bool:
