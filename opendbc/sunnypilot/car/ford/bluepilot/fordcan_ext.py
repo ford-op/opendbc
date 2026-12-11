@@ -26,7 +26,7 @@ def create_acc_msg(packer, CAN: CanBus, long_active: bool, gas: float, accel: fl
 def create_acc_ui_msg(packer, CAN: CanBus, CP, main_on: bool, enabled: bool, fcw_alert: bool, standstill: bool,
                       hud_control, stock_values: dict, hands_free: bool, show_distance_bars: bool):
   """Upstream's ACC/FCW/TJA cluster status (ACCDATA_3) as BP7 sends it: BlueCruise display (Tja_D_Stat 7)
-  when hands_free, Standby rather than Off while moving with main off, FCW audio as well as the visible
+  when hands_free, the camera's own status while openpilot is not steering, FCW audio as well as the visible
   alert, and the camera's TJA warning and text cleared (BP7's driver-monitoring path, which set them,
   never runs)."""
   if enabled:
@@ -38,17 +38,8 @@ def create_acc_ui_msg(packer, CAN: CanBus, CP, main_on: bool, enabled: bool, fcw
       status = 7  # BlueCruise UI in the cluster
     else:
       status = 2  # Active
-  elif main_on:
-    if hud_control.leftLaneDepart:
-      status = 5  # ActiveWarningLeft
-    elif hud_control.rightLaneDepart:
-      status = 6  # ActiveWarningRight
-    else:
-      status = 1  # Standby
-  elif standstill:
-    status = 0  # Off
   else:
-    status = 1  # Standby
+    status = stock_values["Tja_D_Stat"]
 
   values = {s: stock_values[s] for s in [
     "HaDsply_No_Cs",
@@ -81,6 +72,8 @@ def create_acc_ui_msg(packer, CAN: CanBus, CP, main_on: bool, enabled: bool, fcw
     "TjaWarn_D_Rq": 0,      # TJA warning: cleared, not the camera's
     "TjaMsgTxt_D_Dsply": 0, # TJA text: cleared, not the camera's
   })
+  if not enabled:
+    values.update({s: stock_values[s] for s in ("TjaWarn_D_Rq", "TjaMsgTxt_D_Dsply")})
 
   if CP.openpilotLongitudinalControl:
     values.update({

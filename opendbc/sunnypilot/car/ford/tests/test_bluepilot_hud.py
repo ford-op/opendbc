@@ -66,11 +66,13 @@ class TestHudExt(unittest.TestCase):
     self.make(canfd=True)
     self.assertEqual(self.acc_ui(published=False)["Tja_D_Stat"], 2)
 
-  def test_main_off_is_standby_while_moving(self):
+  def test_lane_centering_status_is_the_cameras_while_not_steering(self):
+    for main, standstill in ((True, False), (False, False), (False, True)):
+      self.make()
+      acc = self.acc_ui(lat=False, main=main, standstill=standstill, acc_stock=stock("ACCDATA_3", Tja_D_Stat=0))
+      self.assertEqual(acc["Tja_D_Stat"], 0)
     self.make()
-    self.assertEqual(self.acc_ui(lat=False, main=False, standstill=False)["Tja_D_Stat"], 1)
-    self.make()
-    self.assertEqual(self.acc_ui(lat=False, main=False, standstill=True)["Tja_D_Stat"], 0)
+    self.assertEqual(self.acc_ui(lat=False, acc_stock=stock("ACCDATA_3", Tja_D_Stat=2))["Tja_D_Stat"], 2)
 
   def test_lane_lines_per_side_while_steering(self):
     for main in (True, False):
