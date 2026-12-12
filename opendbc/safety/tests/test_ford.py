@@ -1093,6 +1093,18 @@ class TestFordIgnition(common.SafetyTestBase):
       self.safety.ignition_can_hook(self._ign_msg(ignition_status))
       self.assertTrue(self.safety.get_ignition_can())
 
+  def test_ignition_can_only(self):
+    # the harness line stays high for 180 s after Off on this truck, so the first 16-byte frame hands ignition to CAN
+    # for as long as the panda runs: Off and a reset of the CAN ignition leave the flag set
+    self.safety.ignition_can_only = False
+    self.safety.ignition_can_hook(self._ign_msg(4))
+    self.assertTrue(self.safety.ignition_can_only)
+    self.safety.ignition_can_hook(self._ign_msg(1))
+    self.assertFalse(self.safety.get_ignition_can())
+    self.assertTrue(self.safety.ignition_can_only)
+    self.safety.ignition_can_reset()
+    self.assertTrue(self.safety.ignition_can_only)
+
   def test_ignition_off(self):
     for ignition_status in (0, 1, 2, 15):
       self.safety.ignition_can_hook(self._ign_msg(4))
@@ -1102,9 +1114,11 @@ class TestFordIgnition(common.SafetyTestBase):
 
   def test_ignition_ignored(self):
     # only the 16-byte frame on the car's bus: 8-byte Fords have the harness ignition line, and other makes use 0x3B3 at 8 bytes
+    self.safety.ignition_can_only = False
     for bus, length in ((0, 8), (1, 16), (2, 16)):
       self.safety.ignition_can_hook(self._ign_msg(4, bus, length))
       self.assertFalse(self.safety.get_ignition_can())
+      self.assertFalse(self.safety.ignition_can_only)
 
 
 if __name__ == "__main__":
