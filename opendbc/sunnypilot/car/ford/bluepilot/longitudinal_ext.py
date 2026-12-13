@@ -12,13 +12,27 @@ CarControlSP.params (BPX_LONG_PARAMS), which the host publishes.
 """
 import numpy as np
 
-from opendbc.car.ford.values import CarControllerParams
+from opendbc.car.ford.values import CAR, CarControllerParams
+from opendbc.sunnypilot.car.ford.bluepilot.acc_continental import ACCEL_MEAS_MAX_VALID, AccCommandExplorer
+from opendbc.sunnypilot.car.ford.bluepilot.acc_veoneer import AccCommandVeoneer, AccTargetSpeed, AutoResumeExt
+from opendbc.sunnypilot.car.ford.bluepilot.pcm_limits import get_ford_pid_accel_limits, get_pcm_accel_limit, get_pcm_f188
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
+
+FORD_VEONEER_LONG_CARS = (CAR.FORD_F_150_MK14, CAR.FORD_F_150_LIGHTNING_MK1)
+FORD_CONTINENTAL_VLE_CARS = (CAR.FORD_EXPLORER_MK6, CAR.FORD_ESCAPE_MK4, CAR.FORD_BRONCO_SPORT_MK1, CAR.FORD_MAVERICK_MK1)
+
+__all__ = [
+  "ACCEL_MEAS_MAX_VALID", "AccCommandExplorer", "AccCommandVeoneer", "AccTargetSpeed", "AutoResumeExt",
+  "BPX_LONG_PARAMS", "FORD_CONTINENTAL_VLE_CARS", "FORD_VEONEER_LONG_CARS", "LongitudinalExt",
+  "create_acc_command", "firmware_long_enabled", "get_ford_pid_accel_limits", "get_pcm_accel_limit", "get_pcm_f188",
+  "step_firmware_acc",
+]
 
 # setting: BP7's default when the host doesn't publish it
 BPX_LONG_PARAMS = {
   "disable_BP_long_UI": False,
   "disable_downhill_comp_UI": False,
+  "ford_firmware_long": False,
 }
 
 MAX_URBAN_SPEED_MPH = 45.0
@@ -120,3 +134,31 @@ class LongitudinalExt:
 
     self.op_brake_actuate_last = op_brake_actuate
     return accel, gas, brake_actuate, precharge_actuate
+
+
+def firmware_long_enabled(CC_SP) -> bool:
+  """True only when the host explicitly opts in via ford_firmware_long and BP long is not disabled."""
+  return (published_bool(CC_SP, "ford_firmware_long", BPX_LONG_PARAMS) and
+          not published_bool(CC_SP, "disable_BP_long_UI", BPX_LONG_PARAMS))
+
+
+def create_acc_command(CP):
+  """Select the firmware-backed ACC command builder (Veoneer vs Continental VLE), or None."""
+  if not CP.openpilotLongitudinalControl:
+    return None
+  if CP.carFingerprint in FORD_VEONEER_LONG_CARS:
+    return AccCommandVeoneer(CarControllerParams.ACCEL_MIN)
+  if CP.carFingerprint in FORD_CONTINENTAL_VLE_CARS:
+    return AccCommandExplorer(CarControllerParams.ACCEL_MIN)
+  return None
+
+
+def step_firmware_acc(acc_command, CC, CS, acc_stopping: bool,
+                      accel_due_to_pitch: float) -> tuple[float, float, bool, bool, bool]:
+  """Run one 50 Hz step of AccCommandExplorer or AccCommandVeoneer."""
+  if isinstance(acc_command, AccCommandExplorer):
+    return acc_command.update(CC.longActive, CC.actuators.accel, CS.out.vEgo, acc_stopping,
+                              CS.out.cruiseState.standstill, CS.acc_feedback, accel_due_to_pitch)
+  gas, accel, brake_actuate, stopping = acc_command.update(
+    CC.longActive, CC.actuators.accel, CS.out.vEgo, acc_stopping, CS.out.cruiseState.standstill, CS.acc_feedback)
+  return gas, accel, brake_actuate, stopping, brake_actuate

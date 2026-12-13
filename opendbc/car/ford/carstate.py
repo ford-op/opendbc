@@ -34,6 +34,20 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
     MadsCarState.__init__(self, CP, CP_SP)
     CarStateExt.__init__(self, CP, CP_SP)  # BluePilot (bp-full): Edge MK2
     self.stock_aeb_torque_cut = False  # BluePilot: the camera's AEB engine-torque cut, passed on in openpilot's ACCDATA
+    # BluePilot (bp-full): ABS/PCM longitudinal feedback for AccCommandVeoneer / AccCommandExplorer
+    self.acc_feedback: dict = {
+      "accel": 0.0,
+      "propulsion_at_min": False,
+      "brake_at_min": True,
+      "brake_active": False,
+      "stop_active": False,
+      "brake_torque": None,
+      "cruise_active": False,
+      "override": False,
+      "brake_pressed": False,
+      "stopped": False,
+    }
+    # End BluePilot
     self.bp = BluePilotCarStateExt(CP)  # BluePilot (bp-full)
     self.bp_mads_main_off = MadsMainOffExt(CP)  # BluePilot (bp-full): TRON main ends MADS
     self.steering_tx_blocked = 0  # BluePilot: steering frames the panda refused, counted by CarInterface.update
@@ -145,6 +159,24 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       ret.accFaulted = ret.accFaulted or cp_cam.vl["ACCDATA"]["CmbbDeny_B_Actl"] == 1
     self.bp_mads_main_off.update_carstate(ret, cp)  # BluePilot (bp-full): TRON main in MADS hides the truck's engage
 
+    # BluePilot (bp-full): ABS/PCM longitudinal feedback for AccCommandVeoneer / AccCommandExplorer
+    ts_07d = cp.ts_nanos["BrakeSnData_4"]["BrkTot_Tq_Actl"]
+    raw_brk_tq = cp.vl["BrakeSnData_4"]["BrkTot_Tq_Actl"]
+    brake_torque = float(raw_brk_tq) if ts_07d != 0 and raw_brk_tq < 32760 else None
+    self.acc_feedback = {
+      "accel": cp.vl["DesiredTorqBrk"]["VehLongOvrGnd_A_Est"],
+      "propulsion_at_min": cp.vl["EngBrakeData"]["PrplTqMnSat_B_Actl"] == 1,
+      "brake_at_min": cp.vl["DesiredTorqBrk"]["AccBrkTotTqMn_B_Actl"] == 1,
+      "brake_active": cp.vl["DesiredTorqBrk"]["AccBrkActv_B_Actl"] == 1,
+      "stop_active": cp.vl["DesiredTorqBrk"]["AccStopActv_B_ActlBrk"] == 1,
+      "brake_torque": brake_torque,
+      "cruise_active": ret.cruiseState.enabled,
+      "override": cp.vl["EngBrakeData"]["CcOvrrdActv_B_Actl"] == 1,
+      "brake_pressed": ret.brakePressed,
+      "stopped": cp.vl["DesiredTorqBrk"]["VehStop_D_Stat"] == 1,
+    }
+    # End BluePilot
+
     # gear
     if self.CP.transmissionType == TransmissionType.automatic:
       if self.CP.flags & FordFlags.ALT_STEER_ANGLE:  # BluePilot (bp-full): Edge MK2
@@ -216,6 +248,9 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       pt_messages.append(("TrailerAid_Data2", float('nan')))
     if firmware_control(CP_SP.safetyParam):  # BluePilot: required with firmware control only, as the panda requires it
       pt_messages.append(("BrakeSnData_3", 50))
+    # BluePilot (bp-full): optional delivered brake torque (0x07D, 50 Hz) for Continental VLE longitudinal
+    pt_messages.append(("BrakeSnData_4", float('nan')))
+    # End BluePilot
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).main),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, CanBus(CP).camera),

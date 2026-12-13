@@ -13,8 +13,21 @@ Called at the end of CarInterface._get_params() in opendbc/car/ford/interface.py
 from opendbc.bluepilot_lateral.core.strategy import status_on_0x417
 from opendbc.car import structs
 from opendbc.car.ford.fordcan import CanBus
-from opendbc.car.ford.values import FordFlags, FordSafetyFlags
+from opendbc.car.ford.values import CAR, FordFlags, FordSafetyFlags
 from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import FORD_FLAG_BP_HEV_BATTERY_DATA, FORD_FLAG_BP_HEV_CLUSTER_DATA
+
+# Platforms running firmware-backed openpilot longitudinal commands (AccCommandVeoneer / AccCommandExplorer)
+FORD_FIRMWARE_LONG_CARS = (
+  CAR.FORD_F_150_MK14,
+  CAR.FORD_F_150_LIGHTNING_MK1,
+  CAR.FORD_EXPLORER_MK6,
+  CAR.FORD_ESCAPE_MK4,
+  CAR.FORD_BRONCO_SPORT_MK1,
+  CAR.FORD_MAVERICK_MK1,
+)
+
+# EV Ford platforms with faster electric-drive longitudinal actuator response (0.20 s vs 0.30 s ICE/HEV)
+FORD_EV_LONG_CARS = (CAR.FORD_F_150_LIGHTNING_MK1, CAR.FORD_MUSTANG_MACH_E_MK1)
 
 # Safety param bit (ford.h): restrict a CAN Ford to the stock TX set (no ACCDATA), so the car's
 # own ACC runs. Upstream's CAN Ford always gets the longitudinal set, so the bit is BluePilot's
@@ -39,6 +52,14 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     safety.safetyParam &= ~FordSafetyFlags.LONG_CONTROL.value
     if not ret.flags & FordFlags.CANFD:
       safety.safetyParam |= FORD_SAFETY_BP_STOCK_LONG
+
+  if ret.carFingerprint in FORD_FIRMWARE_LONG_CARS:
+    # Hold Ki at 0 until wheel speed reports motion (~0.3 m/s) so ABS standstill bleed does not wind up I
+    ret.longitudinalTuning.kiBP = [0., 0.3, 1.0]
+    ret.longitudinalTuning.kiV = [0., 0., 0.5]
+
+  if ret.openpilotLongitudinalControl:
+    ret.longitudinalActuatorDelay = 0.20 if ret.carFingerprint in FORD_EV_LONG_CARS else 0.30
 
   # hybrid/EV data the car state reads (carstate_ext.py), from the fingerprint: the cluster's
   # hybrid display message, and all three traction battery messages
