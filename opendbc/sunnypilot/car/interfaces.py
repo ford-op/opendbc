@@ -13,7 +13,8 @@ from collections.abc import Callable
 from opendbc.car import structs
 from opendbc.bluepilot_lateral.hosts.sunnypilot.safety_param import init_ford_lateral_sp  # BluePilot
 from opendbc.sunnypilot.car.ford.bluepilot.lane_change_ui import apply_lane_change_safety_param  # BluePilot
-from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import apply_status_417_safety_param  # BluePilot
+from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import (
+  apply_ford_firmware_long_params, apply_status_417_safety_param)  # BluePilot
 from opendbc.car.can_definitions import CanRecvCallable, CanSendCallable
 from opendbc.car.chrysler.values import ChryslerFlags
 from opendbc.car.ford.values import FordFlags
@@ -125,6 +126,7 @@ def setup_interfaces(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
   init_ford_lateral_sp(CP, CP_SP, params_dict)  # BluePilot
   apply_lane_change_safety_param(CP, params_dict)  # BluePilot
   apply_status_417_safety_param(CP)  # BluePilot: after init_ford_lateral_sp, on the firmware list it leaves
+  apply_ford_firmware_long_params(CP, params_dict)  # BluePilot: opt-in firmware-long Ki and actuator delay
 
 
 def _initialize_custom_longitudinal_tuning(CI, CP: structs.CarParams, CP_SP: structs.CarParamsSP,

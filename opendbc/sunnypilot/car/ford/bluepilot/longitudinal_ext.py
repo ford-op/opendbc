@@ -23,9 +23,9 @@ FORD_CONTINENTAL_VLE_CARS = (CAR.FORD_EXPLORER_MK6, CAR.FORD_ESCAPE_MK4, CAR.FOR
 
 __all__ = [
   "ACCEL_MEAS_MAX_VALID", "AccCommandExplorer", "AccCommandVeoneer", "AccTargetSpeed", "AutoResumeExt",
-  "BPX_LONG_PARAMS", "FORD_CONTINENTAL_VLE_CARS", "FORD_VEONEER_LONG_CARS", "LongitudinalExt",
-  "create_acc_command", "firmware_long_enabled", "get_ford_pid_accel_limits", "get_pcm_accel_limit", "get_pcm_f188",
-  "step_firmware_acc",
+  "BPX_LONG_PARAMS", "COAST_DOWNHILLS_ACTIVE", "FORD_CONTINENTAL_VLE_CARS", "FORD_VEONEER_LONG_CARS", "LongitudinalExt",
+  "coasting", "create_acc_command", "create_acc_target_speed", "firmware_long_enabled",
+  "get_ford_pid_accel_limits", "get_pcm_accel_limit", "get_pcm_f188", "step_firmware_acc",
 ]
 
 # setting: BP7's default when the host doesn't publish it
@@ -34,6 +34,15 @@ BPX_LONG_PARAMS = {
   "disable_downhill_comp_UI": False,
   "ford_firmware_long": False,
 }
+
+# Coast Downhills (BluePilot's openpilot side): published every frame while openpilot coasts a descent at 0 m/s^2.
+COAST_DOWNHILLS_ACTIVE = "coast_downhills_active"
+COAST_DOWNHILLS_DEFAULT = {COAST_DOWNHILLS_ACTIVE: False}
+
+
+def coasting(CC_SP) -> bool:
+  """True while openpilot's Coast Downhills is coasting a descent this frame (published by the host)."""
+  return published_bool(CC_SP, COAST_DOWNHILLS_ACTIVE, COAST_DOWNHILLS_DEFAULT)
 
 MAX_URBAN_SPEED_MPH = 45.0
 FOLLOWING_ACCEL_ROC = 0.002  # max accel change per step in following mode
@@ -153,12 +162,21 @@ def create_acc_command(CP):
   return None
 
 
-def step_firmware_acc(acc_command, CC, CS, acc_stopping: bool,
-                      accel_due_to_pitch: float) -> tuple[float, float, bool, bool, bool]:
+def create_acc_target_speed(CP, acc_command) -> AccTargetSpeed | None:
+  """Select AccTargetSpeed for firmware-long cars; Explorer climbs to set speed while accelerating behind a lead."""
+  if acc_command is None:
+    return None
+  return AccTargetSpeed(set_speed_while_accelerating=CP.carFingerprint == CAR.FORD_EXPLORER_MK6)
+
+
+def step_firmware_acc(acc_command, CC, CS, acc_stopping: bool, accel_due_to_pitch: float,
+                      is_coasting: bool = False) -> tuple[float, float, bool, bool, bool]:
   """Run one 50 Hz step of AccCommandExplorer or AccCommandVeoneer."""
   if isinstance(acc_command, AccCommandExplorer):
     return acc_command.update(CC.longActive, CC.actuators.accel, CS.out.vEgo, acc_stopping,
-                              CS.out.cruiseState.standstill, CS.acc_feedback, accel_due_to_pitch)
+                              CS.out.cruiseState.standstill, CS.acc_feedback, accel_due_to_pitch,
+                              is_coasting=is_coasting)
   gas, accel, brake_actuate, stopping = acc_command.update(
-    CC.longActive, CC.actuators.accel, CS.out.vEgo, acc_stopping, CS.out.cruiseState.standstill, CS.acc_feedback)
+    CC.longActive, CC.actuators.accel, CS.out.vEgo, acc_stopping, CS.out.cruiseState.standstill, CS.acc_feedback,
+    is_coasting=is_coasting)
   return gas, accel, brake_actuate, stopping, brake_actuate

@@ -37,8 +37,8 @@ SHORTFALL_OFFSET = 0.05  # m/s^2 deadband subtracted before integrating accel sh
 SHORTFALL_HOLD_TIME, SHORTFALL_HOLD_ACCEL = 0.2, 0.1  # s / m/s^2: clear shortfall briefly after positive accel requests
 BRAKE_RELEASE_MARGIN = 0.2  # m/s^2 hysteresis: setpoint must exceed measured accel by this before releasing braking
 BRAKE_ABOVE_MEASURED, BRAKE_ABOVE_MEASURED_TIME = 0.7, 0.8  # m/s^2 / s: fallback release if brake cmd sits above measured
-# Speed-dependent lower brake clamp (m/s -> m/s^2), never more negative than CarControllerParams.ACCEL_MIN.
-BRAKE_MIN_BP, BRAKE_MIN_V = [0.0, 2.7, 5.0, 20.0], [-0.1, -5.0, -5.0, -3.5]
+# Speed-dependent lower brake clamp (m/s -> m/s^2): soft near rest, ACCEL_MIN (-3.5 m/s^2) above 1.9 m/s.
+BRAKE_MIN_BP, BRAKE_MIN_V = [0.0, 1.9], [-0.1, CarControllerParams.ACCEL_MIN]
 # Speed-dependent upward brake release rate limit (m/s -> m/s^3) to avoid abrupt brake drop-off.
 BRAKE_RISE_BP, BRAKE_RISE_V = [0.5, 1.0, 10.0, 25.0, 40.0, 55.0], [0.5, 3.5, 3.0, 2.7, 2.4, 2.3]
 LAUNCH_END_SPEED = 2.0  # m/s: leave standstill launch state once rolling past this speed
@@ -87,9 +87,10 @@ class AccCommandVeoneer:
     self.brake_above_frames = 0
 
   def _update_brake_latch(self, accel: float, v_ego: float, accel_meas: float,
-                          accel_meas_valid: bool, feedback: dict) -> None:
+                          accel_meas_valid: bool, feedback: dict, is_coasting: bool = False) -> None:
     # ---- plain-English guide ----
     # Decides whether to latch into braking or release back to propulsion/coasting using hysteresis:
+    # - When Coast Downhills is active with accel >= 0.0, releases the brake latch immediately and suppresses re-latching.
     # - Latches braking when setpoint is below the coasting curve AND either PCM reports minimum propulsion torque
     #   (EngBrakeData 0x165 PrplTqMnSat_B_Actl) after propulsion dwell, or integrated decel shortfall crosses threshold.
     # - Releases braking when setpoint rises BRAKE_RELEASE_MARGIN above measured accel AND ABS reports minimum brake
@@ -100,7 +101,11 @@ class AccCommandVeoneer:
     else:  # otherwise count up to SHORTFALL_HOLD_TIME (0.2 s)
       self.time_since_accel_request = min(self.time_since_accel_request + self.dt, SHORTFALL_HOLD_TIME)
 
-    if not self.brake_request:  # currently in propulsion/coast: check whether braking must latch
+    if is_coasting and accel >= 0.0:  # Coast Downhills releases brake latch immediately and suppresses re-latching
+      self.brake_request = False
+      self.shortfall = 0.0
+      self.brake_above_frames = 0
+    elif not self.brake_request:  # currently in propulsion/coast: check whether braking must latch
       if self.time_since_accel_request < SHORTFALL_HOLD_TIME:  # still within post-accel holdout: keep shortfall at zero
         self.shortfall = 0.0
       elif accel_meas_valid:  # integrate deceleration deficit (m/s) beyond the deadband
@@ -119,7 +124,7 @@ class AccCommandVeoneer:
       self.brake_above_frames = 0
 
   def update(self, long_active: bool, accel: float, v_ego: float, stopping: bool, standstill: bool,
-             feedback: dict) -> tuple[float, float, bool, bool]:
+             feedback: dict, is_coasting: bool = False) -> tuple[float, float, bool, bool]:
     # ---- plain-English guide ----
     # One 50 Hz step of the split-range controller. Returns (gas, brake_accel, decel_bit, stop_bit) for ACCDATA (0x186):
     # - Inactive or standstill: send INACTIVE_GAS and zero brake bits.
@@ -156,7 +161,7 @@ class AccCommandVeoneer:
       self.propulsion_time = 0.0
       return gas, 0.0, False, False
 
-    self._update_brake_latch(accel, v_ego, accel_meas, accel_meas_valid, feedback)
+    self._update_brake_latch(accel, v_ego, accel_meas, accel_meas_valid, feedback, is_coasting=is_coasting)
 
     if self.brake_request:  # braking branch: rate-limit upward release (m/s^3) and hold gas inactive
       self.brake_accel = min(accel, self.brake_accel + float(np.interp(v_ego, BRAKE_RISE_BP, BRAKE_RISE_V)) * self.dt)
@@ -219,17 +224,20 @@ class AutoResumeExt:
 
 class AccTargetSpeed:
   # ---- plain-English guide ----
-  # Computes ACCDATA (0x186) AccVeh_V_Trg (km/h) at 50 Hz. Tracks set speed when clear ahead, or min(set, plan) speed
-  # behind a lead, and rate-limits changes to 0.5 km/h per frame (25 km/h/s) so the PCM sees smooth target transitions.
+  # Computes ACCDATA (0x186) AccVeh_V_Trg (km/h) at 50 Hz. Tracks set speed when clear ahead (or on Explorer while
+  # asking for real acceleration > 0.1 m/s^2 so the PCM downshifts behind a lead), or min(set, plan) speed behind a
+  # lead, rate-limited to 0.5 km/h per frame (25 km/h/s) so the PCM sees smooth target transitions.
   # ---------------------------------
-  """AccVeh_V_Trg: openpilot's set speed (or min(set speed, planned speed) behind a lead), in km/h,
-  rate-limited to ACC_TARGET_SPEED_STEP per 50 Hz frame."""
+  """AccVeh_V_Trg: openpilot's set speed (or min(set speed, planned speed) behind a lead; on Explorer only while
+  no real acceleration > 0.1 m/s^2 is requested), in km/h, rate-limited to ACC_TARGET_SPEED_STEP per 50 Hz frame."""
 
-  def __init__(self):
+  def __init__(self, set_speed_while_accelerating: bool = False):
     self.last: float | None = None  # km/h previous output for 0.5 km/h per-frame rate limit
+    self.set_speed_while_accelerating = set_speed_while_accelerating  # Explorer: climb to set speed while accelerating
 
-  def update(self, set_speed: float, plan_speed: float, lead: bool) -> float:
-    target = min(set_speed, plan_speed) if lead else set_speed  # m/s: follow plan speed when behind a lead
+  def update(self, set_speed: float, plan_speed: float, lead: bool, accel: float = 0.0) -> float:
+    following = lead and not (self.set_speed_while_accelerating and accel > SHORTFALL_HOLD_ACCEL)
+    target = min(set_speed, plan_speed) if following else set_speed  # m/s: follow plan speed when behind a lead
     target = float(np.clip(target * CV.MS_TO_KPH, 0.0, ACC_TARGET_SPEED_MAX))  # convert to km/h and clamp to 9-bit range
     if self.last is not None:  # rate-limit target speed to +/- 0.5 km/h per 50 Hz frame
       target = float(np.clip(target, self.last - ACC_TARGET_SPEED_STEP, self.last + ACC_TARGET_SPEED_STEP))

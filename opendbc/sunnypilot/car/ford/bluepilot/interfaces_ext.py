@@ -53,14 +53,6 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     if not ret.flags & FordFlags.CANFD:
       safety.safetyParam |= FORD_SAFETY_BP_STOCK_LONG
 
-  if ret.carFingerprint in FORD_FIRMWARE_LONG_CARS:
-    # Hold Ki at 0 until wheel speed reports motion (~0.3 m/s) so ABS standstill bleed does not wind up I
-    ret.longitudinalTuning.kiBP = [0., 0.3, 1.0]
-    ret.longitudinalTuning.kiV = [0., 0., 0.5]
-
-  if ret.openpilotLongitudinalControl:
-    ret.longitudinalActuatorDelay = 0.20 if ret.carFingerprint in FORD_EV_LONG_CARS else 0.30
-
   # hybrid/EV data the car state reads (carstate_ext.py), from the fingerprint: the cluster's
   # hybrid display message, and all three traction battery messages
   main_bus = fingerprint[CanBus(fingerprint=fingerprint).main]
@@ -68,6 +60,21 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     ret.flags |= FORD_FLAG_BP_HEV_CLUSTER_DATA
   if all(addr in main_bus for addr in (0x07A, 0x24B, 0x24C)):  # Battery_Traction_1/3/4_FD1
     ret.flags |= FORD_FLAG_BP_HEV_BATTERY_DATA
+
+
+def apply_ford_firmware_long_params(CP: structs.CarParams, params_dict: dict) -> None:
+  """Called from setup_interfaces at car init: apply firmware-long Ki/delay only when ford_firmware_long is opted in."""
+  if CP.brand != "ford" or not CP.openpilotLongitudinalControl:
+    return
+  if params_dict.get("ford_firmware_long") not in (True, 1, b"1", "1"):
+    return
+  if params_dict.get("disable_BP_long_UI") in (True, 1, b"1", "1"):
+    return
+  if CP.carFingerprint in FORD_FIRMWARE_LONG_CARS:
+    # Hold Ki at 0 until wheel speed reports motion (~0.3 m/s) so ABS standstill bleed does not wind up I
+    CP.longitudinalTuning.kiBP = [0., 0.3, 1.0]
+    CP.longitudinalTuning.kiV = [0., 0., 0.5]
+  CP.longitudinalActuatorDelay = 0.20 if CP.carFingerprint in FORD_EV_LONG_CARS else 0.30
 
 
 def apply_status_417_safety_param(CP: structs.CarParams) -> None:

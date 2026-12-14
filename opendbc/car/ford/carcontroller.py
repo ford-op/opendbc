@@ -10,8 +10,8 @@ from opendbc.bluepilot_lateral.hosts.sunnypilot.lateral import BluePilotLateral 
 from opendbc.bluepilot_lateral.can.fordcan_ext import with_angle_mode_bits  # BluePilot
 from opendbc.sunnypilot.car.ford.bluepilot import fordcan_ext  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import (
-  AccTargetSpeed, AutoResumeExt, LongitudinalExt, create_acc_command, firmware_long_enabled,
-  step_firmware_acc)  # BluePilot (bp-full)
+  AutoResumeExt, LongitudinalExt, coasting, create_acc_command, create_acc_target_speed,
+  firmware_long_enabled, step_firmware_acc)  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.icbm import IcbmExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.hud_ext import HudExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.lka_ext import LkaExt  # BluePilot (bp-full)
@@ -62,7 +62,7 @@ class CarController(CarControllerBase):
     self.actuated_accel = 0.0
     self.acc_command = create_acc_command(CP)
     self.bp_auto_resume = AutoResumeExt(CP)
-    self.acc_target_speed = AccTargetSpeed() if self.acc_command is not None else None
+    self.acc_target_speed = create_acc_target_speed(CP, self.acc_command)
     # End BluePilot
     self.brake_request = False
     self.main_on_last = False
@@ -203,8 +203,10 @@ class CarController(CarControllerBase):
       if fw_long_active:
         auto_resume, acc_stopping = self.bp_auto_resume.update_acc(CC, CS, stopping)
         gas, accel, brake_actuate, stopping, precharge_actuate = step_firmware_acc(
-          self.acc_command, CC, CS, acc_stopping, accel_due_to_pitch)
-        target_speed = (self.acc_target_speed.update(hud_control.setSpeed, actuators.speed, hud_control.leadVisible)
+          self.acc_command, CC, CS, acc_stopping, accel_due_to_pitch, is_coasting=coasting(CC_SP))
+        propelling_accel = actuators.accel if (CC.longActive and not brake_actuate) else 0.0
+        target_speed = (self.acc_target_speed.update(hud_control.setSpeed, actuators.speed, hud_control.leadVisible,
+                                                     propelling_accel)
                         if self.acc_target_speed is not None else V_CRUISE_MAX)
         can_sends.append(fordcan_ext.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping,
                                                     brake_actuate, precharge_actuate, v_ego_kph=target_speed,

@@ -44,6 +44,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       "brake_torque": None,
       "cruise_active": False,
       "override": False,
+      "gas_pressed": False,
       "brake_pressed": False,
       "stopped": False,
     }
@@ -172,6 +173,7 @@ class CarState(CarStateBase, MadsCarState, CarStateExt):
       "brake_torque": brake_torque,
       "cruise_active": ret.cruiseState.enabled,
       "override": cp.vl["EngBrakeData"]["CcOvrrdActv_B_Actl"] == 1,
+      "gas_pressed": ret.gasPressed,
       "brake_pressed": ret.brakePressed,
       "stopped": cp.vl["DesiredTorqBrk"]["VehStop_D_Stat"] == 1,
     }

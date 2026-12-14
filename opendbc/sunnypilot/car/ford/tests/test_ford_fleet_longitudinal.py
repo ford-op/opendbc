@@ -15,26 +15,30 @@ from opendbc.car.ford.interface import CarInterface
 from opendbc.car.ford.values import CAR, DBC, CarControllerParams, Ecu
 from opendbc.car.interfaces import V_CRUISE_MAX
 from opendbc.sunnypilot.car.ford.bluepilot.acc_continental import (
-  EXPLORER_BRAKE_FALL_EMERGENCY_RATE, EXPLORER_BRAKE_FALL_RATE, EXPLORER_LAUNCH_BREAKAWAY_GAS_CAP,
-  EXPLORER_LAUNCH_FLAT_GAS_CAP, EXPLORER_PRECHARGE_ACCEL, EXPLORER_STOP_PREBUILD_ACCEL, AccCommandExplorer,
+  EXPLORER_BRAKE_FALL_EMERGENCY_RATE, EXPLORER_BRAKE_FALL_RATE, EXPLORER_BRAKE_RELEASE_TORQUE,
+  EXPLORER_LAUNCH_FLAT_GAS_CAP, EXPLORER_LAUNCH_RELEASE_RATE, EXPLORER_PRECHARGE_ACCEL, AccCommandExplorer,
 )
 from opendbc.sunnypilot.car.ford.bluepilot.acc_veoneer import (
   AUTO_RESUME_ACTIVE, AUTO_RESUME_OFF, AUTO_RESUME_PENDING, AccCommandVeoneer, AccTargetSpeed, AutoResumeExt,
 )
-from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import FORD_CONTINENTAL_VLE_CARS, FORD_VEONEER_LONG_CARS
+from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import (
+  COAST_DOWNHILLS_ACTIVE, FORD_CONTINENTAL_VLE_CARS, FORD_VEONEER_LONG_CARS,
+)
 from opendbc.sunnypilot.car.ford.bluepilot.pcm_limits import (
   PCM_F188_ACCEL_LIMITS, get_ford_pid_accel_limits, get_pcm_accel_limit, get_pcm_f188,
 )
+from opendbc.sunnypilot.car.interfaces import setup_interfaces
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 
 def _fb(accel=0.0, propulsion_at_min=False, brake_at_min=True, brake_active=False, stop_active=False,
-        brake_torque=0.0, cruise_active=True, override=False, brake_pressed=False, stopped=False):
+        brake_torque=0.0, cruise_active=True, override=False, gas_pressed=False, brake_pressed=False, stopped=False):
   return {
     "accel": accel, "propulsion_at_min": propulsion_at_min, "brake_at_min": brake_at_min,
     "brake_active": brake_active, "stop_active": stop_active, "brake_torque": brake_torque,
-    "cruise_active": cruise_active, "override": override, "brake_pressed": brake_pressed, "stopped": stopped,
+    "cruise_active": cruise_active, "override": override, "gas_pressed": gas_pressed,
+    "brake_pressed": brake_pressed, "stopped": stopped,
   }
 
 
@@ -53,22 +57,39 @@ class TestContinentalVleAcc(unittest.TestCase):
       cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0))
     _, _, decel, _, _ = cmd.update(True, -1.0, 20.0, False, False, _fb(accel=-0.5, propulsion_at_min=True))
     self.assertTrue(decel)
-    # Release blocked while BrkTot_Tq_Actl > 150 Nm even if AccBrkTotTqMn_B_Actl == 1
-    _, _, decel, _, _ = cmd.update(True, 0.5, 20.0, False, False, _fb(accel=-0.2, brake_at_min=True, brake_torque=250.0))
+    # Release blocked while BrkTot_Tq_Actl > 20 Nm (e.g. 100 Nm) even if AccBrkTotTqMn_B_Actl == 1
+    self.assertEqual(EXPLORER_BRAKE_RELEASE_TORQUE, 20.0)
+    _, _, decel, _, _ = cmd.update(True, 0.5, 20.0, False, False, _fb(accel=-0.2, brake_at_min=True, brake_torque=100.0))
     self.assertTrue(decel)
-    # Once torque drops <= 150 Nm, decel releases cleanly
-    _, _, decel, _, _ = cmd.update(True, 0.5, 20.0, False, False, _fb(accel=-0.2, brake_at_min=True, brake_torque=140.0))
+    # 0x213 lag guard: while ABS is actively braking and setpoint still asks for braking (< 0), do not release
+    _, _, decel, _, _ = cmd.update(True, -0.1, 20.0, False, False,
+                                   _fb(accel=-0.5, brake_active=True, brake_at_min=True, brake_torque=0.0))
+    self.assertTrue(decel)
+    # Once torque drops <= 20 Nm with setpoint >= 0.0, decel releases immediately (even if accel_meas == 0.0)
+    _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0, brake_at_min=True, brake_torque=15.0))
     self.assertFalse(decel)
 
-    # Bounded 0.8 s timeout releases even if torque sensor stays high (> 150 Nm)
+    # Bounded 0.8 s timeout releases even if torque sensor stays high (> 20 Nm)
     _rearm(cmd)
     for _ in range(40):
       cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0))
     cmd.update(True, -1.0, 20.0, False, False, _fb(accel=-0.5, propulsion_at_min=True))
     for _ in range(39):
-      _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=-0.3, brake_at_min=True, brake_torque=400.0))
+      _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=-0.3, brake_at_min=True, brake_torque=100.0))
     self.assertTrue(decel)
-    _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=-0.3, brake_at_min=True, brake_torque=400.0))
+    _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=-0.3, brake_at_min=True, brake_torque=100.0))
+    self.assertFalse(decel)
+
+    # Coast Downhills (is_coasting=True at accel >= 0.0) releases once at 20 Nm floor or after 0.8 s timeout
+    _rearm(cmd)
+    for _ in range(40):
+      cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0))
+    cmd.update(True, -1.0, 20.0, False, False, _fb(accel=-0.5, propulsion_at_min=True))
+    _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0, brake_at_min=True, brake_torque=100.0),
+                                   is_coasting=True)
+    self.assertTrue(decel)
+    _, _, decel, _, _ = cmd.update(True, 0.0, 20.0, False, False, _fb(accel=0.0, brake_at_min=True, brake_torque=10.0),
+                                   is_coasting=True)
     self.assertFalse(decel)
 
     # Missing/None torque falls back to brake_at_min alone
@@ -131,6 +152,21 @@ class TestContinentalVleAcc(unittest.TestCase):
         saw_precharge = True
     self.assertTrue(saw_precharge)
 
+    # B1 smooth onset: positive-accel onset gate suppresses mild braking while accelerating > 0.15 m/s^2,
+    # and stronger onset slews smoothly from max(accel_meas, accel) without a 0.0 step clamp
+    cmd_b1 = AccCommandExplorer()
+    _rearm(cmd_b1)
+    for _ in range(40):
+      cmd_b1.update(True, 0.0, 20.0, False, False, _fb(accel=0.0))
+    _, _, d_mild, _, _ = cmd_b1.update(True, -0.25, 20.0, False, False, _fb(accel=0.30, propulsion_at_min=True))
+    self.assertFalse(d_mild)
+    _, brk_onset, d_firm, _, _ = cmd_b1.update(True, -0.60, 20.0, False, False, _fb(accel=0.30, propulsion_at_min=True))
+    self.assertTrue(d_firm)
+    self.assertAlmostEqual(brk_onset, 0.30 - EXPLORER_BRAKE_FALL_RATE * 0.02, places=3)
+    _, brk_next, d_next, _, _ = cmd_b1.update(True, -0.60, 20.0, False, False, _fb(accel=0.25, brake_active=True))
+    self.assertTrue(d_next)
+    self.assertAlmostEqual(brk_onset - brk_next, EXPLORER_BRAKE_FALL_RATE * 0.02, places=3)
+
   def test_rule_e3_rearm_and_unanswered_watchdog(self):
     cmd = AccCommandExplorer()
     # Starts needing 0.1 s (5 frames) low re-arm before active commands go out
@@ -155,52 +191,46 @@ class TestContinentalVleAcc(unittest.TestCase):
         break
     self.assertTrue(dropped)
 
-  def test_rule_e4_stop_bit_prebuild_and_override_launch_guard(self):
+  def test_rule_e4_stop_bit_and_override_launch_guard(self):
     cmd = AccCommandExplorer()
     _rearm(cmd)
     # Above 1.1 m/s: stop bit stays False
     _, _, d, s, p = cmd.update(True, -1.0, 2.0, True, False, _fb(brake_torque=600.0))
     self.assertEqual((d, s, p), (True, False, True))
 
-    # Near rest (< 0.4 m/s) with low torque (< 400 Nm): pre-builds on D=1, S=0, P=1 at <= -0.70 m/s^2 until >= 1300 Nm
-    _, brk, d, s, p = cmd.update(True, -0.2, 0.2, True, False, _fb(accel=0.0, brake_torque=200.0))
-    self.assertEqual((d, s, p), (True, False, True))
-    self.assertLessEqual(brk, EXPLORER_STOP_PREBUILD_ACCEL + 1e-6)
-    _, _, d, s, p = cmd.update(True, -0.2, 0.1, True, False, _fb(accel=0.0, brake_torque=1350.0))
+    # Below 1.1 m/s: asserts AccStopStat_B_Rq = 1 directly (no stop_prebuild state machine)
+    _, brk, d, s, p = cmd.update(True, -0.2, 0.2, True, False, _fb(accel=0.0, brake_torque=100.0))
+    self.assertEqual((d, s, p), (True, True, True))
+    self.assertAlmostEqual(brk, -0.2)
+
+    # A1: post-gas-tap launch guard arms on gas_pressed (even without PCM override) and holds 0.30 s exit grace
+    cmd_ov = AccCommandExplorer()
+    _rearm(cmd_ov)
+    cmd_ov.update(False, 0.0, 0.0, False, True, _fb(gas_pressed=True))
+    cmd_ov.need_rearm = False
+    # After standstill clears, mild stopping (-0.15 m/s^2) stays suppressed for 15 frames (0.30 s)
+    for _ in range(15):
+      _, _, d, s, p = cmd_ov.update(True, -0.15, 0.3, True, False, _fb(brake_torque=50.0))
+      self.assertEqual((d, s, p), (False, False, False))
+    # On frame 16 (after 0.30 s exit grace), normal stopping resumes
+    _, _, d, s, p = cmd_ov.update(True, -0.15, 0.3, True, False, _fb(brake_torque=50.0))
     self.assertEqual((d, s, p), (True, True, True))
 
-    # Moving (> 0.4 m/s) or accelerating forward (> 0.10 m/s^2) with low torque does NOT enter pre-build or set S=1
-    cmd_roll = AccCommandExplorer()
-    _rearm(cmd_roll)
-    _, brk, d, s, p = cmd_roll.update(True, -0.3, 0.7, True, False, _fb(accel=0.0, brake_torque=100.0))
-    self.assertEqual((d, s, p), (True, False, False))
-    self.assertAlmostEqual(brk, -0.3)
-
-    # Post-gas-tap launch guard suppresses mild stopping while PCM standstill clears
-    cmd_ov = AccCommandExplorer()
-    cmd_ov.update(True, 0.0, 0.0, False, True, _fb(override=True))
-    _rearm(cmd_ov)
-    cmd_ov.update(True, 0.0, 0.0, False, True, _fb(override=True))
-    # Immediately after override, mild stopping (-0.15 m/s^2) coasts free (D=0, S=0, P=0)
-    cmd_ov.need_rearm = False
-    _, _, d, s, p = cmd_ov.update(True, -0.15, 0.3, True, True, _fb(brake_torque=50.0))
-    self.assertEqual((d, s, p), (False, False, False))
-
-  def test_rule_e5_launch_bleed_downhill_uphill_and_breakaway_cap(self):
-    # Flat launch: capped at 0.20 m/s^2 while hold bleeds, then <= 0.40 m/s^2 until v_ego >= 0.25 m/s
+  def test_rule_e5_launch_bleed_downhill_uphill_and_release_ramp(self):
+    # Flat launch: capped at 0.20 m/s^2 while hold bleeds, then ramps freely at 2.0 m/s^3 (no 0.40 m/s^2 breakaway cap)
     cmd = AccCommandExplorer()
     _rearm(cmd)
     cmd.update(True, -0.5, 0.0, True, False, _fb(stopped=True, stop_active=True, brake_torque=1100.0))
     gas_bleed, _, d, s, p = cmd.update(True, 1.5, 0.0, False, False, _fb(stop_active=True, brake_torque=950.0))
     self.assertEqual((d, s, p), (False, False, False))
     self.assertAlmostEqual(gas_bleed, EXPLORER_LAUNCH_FLAT_GAS_CAP)
-    # Once hold clears below 0.25 m/s, gas stays capped at <= 0.40 m/s^2; above 0.25 m/s it ramps freely
-    for _ in range(12):
-      gas_low, _, _, _, _ = cmd.update(True, 1.5, 0.1, False, False, _fb(stop_active=False, brake_torque=50.0))
-    self.assertLessEqual(gas_low, EXPLORER_LAUNCH_BREAKAWAY_GAS_CAP + 1e-6)
-    for _ in range(60):
-      gas_free, _, _, _, _ = cmd.update(True, 1.5, 0.5, False, False, _fb(stop_active=False, brake_torque=50.0))
-    self.assertAlmostEqual(gas_free, 1.5)
+    # Once hold clears (even below 0.25 m/s), gas ramps at 2.0 m/s^3 without stopping at 0.40 m/s^2
+    prev = gas_bleed
+    for _ in range(15):
+      gas_ramp, _, _, _, _ = cmd.update(True, 1.5, 0.1, False, False, _fb(stop_active=False, brake_torque=0.0))
+      self.assertAlmostEqual(gas_ramp - prev, EXPLORER_LAUNCH_RELEASE_RATE * 0.02, places=3)
+      prev = gas_ramp
+    self.assertGreater(prev, 0.7)
 
     # Real downhill (< -0.35 m/s^2) holds 0.0 m/s^2 while bleeding; real climb (> 0.15 m/s^2) allows climb torque
     cmd_dh = AccCommandExplorer()
@@ -231,6 +261,19 @@ class TestVeoneerAutoResumeAndTargetSpeed(unittest.TestCase):
     _, _, d, _ = cmd.update(True, 0.5, 20.0, False, False, _fb(accel=-0.2, brake_at_min=True))
     self.assertFalse(d)
 
+    # Coast Downhills releases Veoneer brake latch immediately at accel >= 0.0 even while brake_at_min=False
+    for _ in range(40):
+      cmd.update(True, 0.0, 25.0, False, False, _fb(accel=0.0))
+    _, _, d, _ = cmd.update(True, -1.0, 25.0, False, False, _fb(accel=-0.5, propulsion_at_min=True))
+    self.assertTrue(d)
+    _, _, d, _ = cmd.update(True, 0.0, 25.0, False, False, _fb(accel=0.0, brake_active=True, brake_at_min=False),
+                            is_coasting=True)
+    self.assertFalse(d)
+    # Negative accel still latches braking even if is_coasting is True
+    for _ in range(25):
+      _, _, d, _ = cmd.update(True, -1.0, 25.0, False, False, _fb(accel=-0.2, propulsion_at_min=True), is_coasting=True)
+    self.assertTrue(d)
+
   def test_f150_auto_resume_pending_active_and_fallback(self):
     cp_f150 = NS(openpilotLongitudinalControl=True, carFingerprint=CAR.FORD_F_150_MK14)
     ar = AutoResumeExt(cp_f150)
@@ -256,11 +299,21 @@ class TestVeoneerAutoResumeAndTargetSpeed(unittest.TestCase):
   def test_target_speed_lead_no_lead_and_slew_limit(self):
     ts = AccTargetSpeed()
     self.assertAlmostEqual(ts.update(30.0, 20.0, lead=False), 30.0 * CV.MS_TO_KPH, places=2)
-    # With a lead, slews down at most 0.5 km/h per frame toward min(set, plan)
+    # With a lead, slews down at most 0.5 km/h per frame toward min(set, plan) even when accelerating
     first = ts.last
     assert first is not None
-    nxt = ts.update(30.0, 20.0, lead=True)
+    nxt = ts.update(30.0, 20.0, lead=True, accel=0.5)
     self.assertAlmostEqual(first - nxt, 0.5, places=4)
+
+    # Explorer option: climbs toward set speed at 0.5 km/h per frame while accelerating (> 0.1 m/s^2) behind a lead
+    ts_exp = AccTargetSpeed(set_speed_while_accelerating=True)
+    base = ts_exp.update(30.0, 20.0, lead=True, accel=0.0)
+    self.assertAlmostEqual(base, 20.0 * CV.MS_TO_KPH, places=2)
+    climbed = ts_exp.update(30.0, 20.0, lead=True, accel=0.5)
+    self.assertAlmostEqual(climbed - base, 0.5, places=4)
+    # Coasting / braking (<= 0.1 m/s^2) returns to following plan speed
+    back = ts_exp.update(30.0, 20.0, lead=True, accel=0.0)
+    self.assertAlmostEqual(climbed - back, 0.5, places=4)
 
 
 class TestPcmLimitsAndFleetParams(unittest.TestCase):
@@ -289,12 +342,23 @@ class TestPcmLimitsAndFleetParams(unittest.TestCase):
     self.assertLessEqual(hi, CarControllerParams.ACCEL_MAX)
     self.assertIsNone(get_ford_pid_accel_limits(NS(carFingerprint=CAR.FORD_FOCUS_MK4, carFw=[]), 15.0, 30.0))
 
-  def test_fleet_ki_delay_and_end_to_end_accdata_within_limits(self):
+  def test_fleet_ki_delay_opt_in_gating_and_end_to_end_accdata_within_limits(self):
     fp = gen_empty_fingerprint()
     fp[0][0x5A] = 8
     for car in (*FORD_VEONEER_LONG_CARS, *FORD_CONTINENTAL_VLE_CARS):
       with self.subTest(car=str(car)):
+        # Default (not opted in): stock/bp-full Ki and longitudinalActuatorDelay are completely untouched
+        CP_default = CarInterface.get_params(car, fp, [], True, False, False)
+        CP_SP_default = CarInterface.get_params_sp(CP_default, car, fp, [], True, False, False)
+        setup_interfaces(CarInterface, CP_default, CP_SP_default, [{}])
+        self.assertEqual(list(CP_default.longitudinalTuning.kiBP), [0.0])
+        self.assertEqual(list(CP_default.longitudinalTuning.kiV), [0.5])
+        self.assertAlmostEqual(CP_default.longitudinalActuatorDelay, 0.15)
+
+        # Opted in via ford_firmware_long: applies Ki standstill hold and EV/ICE actuator delay
         CP = CarInterface.get_params(car, fp, [], True, False, False)
+        CP_SP = CarInterface.get_params_sp(CP, car, fp, [], True, False, False)
+        setup_interfaces(CarInterface, CP, CP_SP, [{"ford_firmware_long": "1"}])
         for got, exp in zip(CP.longitudinalTuning.kiBP, [0.0, 0.3, 1.0], strict=True):
           self.assertAlmostEqual(got, exp, places=5)
         for got, exp in zip(CP.longitudinalTuning.kiV, [0.0, 0.0, 0.5], strict=True):
@@ -302,9 +366,10 @@ class TestPcmLimitsAndFleetParams(unittest.TestCase):
         expected_delay = 0.20 if car == CAR.FORD_F_150_LIGHTNING_MK1 else 0.30
         self.assertAlmostEqual(CP.longitudinalActuatorDelay, expected_delay)
 
-        CI = CarInterface(CP, structs.CarParamsSP())
+        CI = CarInterface(CP, CP_SP)
         assert isinstance(CI.CS, CarState)
         self.assertTrue("stopped" in CI.CS.acc_feedback)
+        self.assertTrue("gas_pressed" in CI.CS.acc_feedback)
         packer = CANPacker(DBC[car][Bus.pt])
         can = CanBus(CP)
         CC = structs.CarControl(
@@ -315,6 +380,7 @@ class TestPcmLimitsAndFleetParams(unittest.TestCase):
         for frame in range(12):
           t = (frame + 1) * 10_000_000
           msgs = [
+            packer.make_can_msg("BrakeSysFeatures", can.main, {"Veh_V_ActlBrk": 25.0 * CV.MS_TO_KPH}),
             packer.make_can_msg("EngBrakeData", can.main, {"CcStat_D_Actl": 4, "PrplTqMnSat_B_Actl": 1}),
             packer.make_can_msg("DesiredTorqBrk", can.main, {"VehLongOvrGnd_A_Est": 0.0, "AccBrkTotTqMn_B_Actl": 1}),
             packer.make_can_msg("BrakeSnData_4", can.main, {"BrkTot_Tq_Actl": 0.0}),
@@ -331,6 +397,30 @@ class TestPcmLimitsAndFleetParams(unittest.TestCase):
               self.assertLessEqual(acc["AccBrkTot_A_Rq"], CarControllerParams.ACCEL_MAX + 0.01)
               if frame >= 10:
                 self.assertEqual(acc["CmbbEngTqMn_B_Rq"], 1)
+
+        # Coast Downhills end-to-end through CarController releases brake latch on both Veoneer and Continental VLE
+        cc_coast = structs.CarControl(
+          enabled=True, longActive=True,
+          actuators=structs.CarControl.Actuators(accel=0.0, longControlState=LongCtrlState.pid),
+        ).as_reader()
+        cc_sp_coast = structs.CarControlSP(params=[
+          structs.CarControlSP.Param(key="ford_firmware_long", value=b"1"),
+          structs.CarControlSP.Param(key=COAST_DOWNHILLS_ACTIVE, value=b"1"),
+        ])
+        CI.update([(150_000_000, [
+          packer.make_can_msg("BrakeSysFeatures", can.main, {"Veh_V_ActlBrk": 25.0 * CV.MS_TO_KPH}),
+          packer.make_can_msg("EngBrakeData", can.main, {"CcStat_D_Actl": 4, "PrplTqMnSat_B_Actl": 0}),
+          packer.make_can_msg("DesiredTorqBrk", can.main, {"VehLongOvrGnd_A_Est": 0.0, "AccBrkTotTqMn_B_Actl": 1}),
+          packer.make_can_msg("BrakeSnData_4", can.main, {"BrkTot_Tq_Actl": 0.0}),
+        ])])
+        _, sends_coast = CI.apply(cc_coast, cc_sp_coast, 150_000_000)
+        if not any(addr == 0x186 and bus == can.main for addr, _, bus in sends_coast):
+          _, sends_coast = CI.apply(cc_coast, cc_sp_coast, 160_000_000)
+        acc_coast = [(addr, dat, bus) for addr, dat, bus in sends_coast if addr == 0x186 and bus == can.main]
+        self.assertEqual(len(acc_coast), 1)
+        parser = CANParser(DBC[car][Bus.pt], [("ACCDATA", float('nan'))], can.main)
+        parser.update([(160_000_000, acc_coast)])
+        self.assertEqual(parser.vl["ACCDATA"]["AccBrkDecel_B_Rq"], 0)
 
   def test_opt_in_off_uses_existing_longitudinal_ext_unchanged(self):
     fp = gen_empty_fingerprint()
