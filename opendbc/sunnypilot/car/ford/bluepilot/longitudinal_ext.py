@@ -34,9 +34,10 @@ BPX_LONG_PARAMS = {
   "ford_firmware_long": False,
 }
 
-# Coast Downhills (BluePilot's openpilot side): published every frame while openpilot coasts a descent at 0 m/s^2.
+# Coast Downhills (BluePilot's openpilot side, bluepilot/selfdrive/controls/coast_downhills.py): published every frame,
+# true while openpilot coasts a descent with its command held at 0 m/s^2. Not a saved setting: false when not published
 COAST_DOWNHILLS_ACTIVE = "coast_downhills_active"
-COAST_DOWNHILLS_DEFAULT = {COAST_DOWNHILLS_ACTIVE: False}
+COAST_DOWNHILLS_DEFAULT = {COAST_DOWNHILLS_ACTIVE: False}  # not published (an older host, or not coasting): not coasting
 
 
 def coasting(CC_SP) -> bool:
@@ -65,12 +66,16 @@ class LongitudinalExt:
     if published_bool(CC_SP, "disable_downhill_comp_UI", BPX_LONG_PARAMS) and accel_due_to_pitch < 0:
       accel_due_to_pitch = 0.
 
-    accel_pitch_compensated = op_accel + accel_due_to_pitch
-    op_brake_actuate = self.op_brake_actuate_last
-    if accel_pitch_compensated > BRAKE_ACTUATE_RELEASE or not CC.longActive:
+    is_coasting = coasting(CC_SP) and op_accel >= 0.0
+    if is_coasting:
       op_brake_actuate = False
-    elif accel_pitch_compensated < BRAKE_ACTUATE_TARGET:
-      op_brake_actuate = True
+    else:
+      accel_pitch_compensated = op_accel + accel_due_to_pitch
+      op_brake_actuate = self.op_brake_actuate_last
+      if accel_pitch_compensated > BRAKE_ACTUATE_RELEASE or not CC.longActive:
+        op_brake_actuate = False
+      elif accel_pitch_compensated < BRAKE_ACTUATE_TARGET:
+        op_brake_actuate = True
 
     # speed deadband: engage above 50 mph, disallow below 45 mph
     v_ego_mph = CS.out.vEgo * 2.23694
@@ -130,6 +135,9 @@ class LongitudinalExt:
         accel, gas = bp_accel, bp_gas
         brake_actuate, precharge_actuate = bp_brake_actuate, bp_precharge_actuate
       self.bp_accel_last = bp_accel
+
+    if is_coasting:
+      brake_actuate = precharge_actuate = False
 
     # no brake and gas at the same time
     if brake_actuate:
