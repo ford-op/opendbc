@@ -1,4 +1,4 @@
-"""BluePilot (bp-full): Continental VLE / Veoneer longitudinal, F-150 auto-resume, and PCM F188 ceilings."""
+"""BluePilot (bp-full): Continental VLE / Veoneer longitudinal and F-150 auto-resume."""
 import math
 import unittest
 from types import SimpleNamespace as NS
@@ -314,6 +314,18 @@ class TestVeoneerAutoResumeAndTargetSpeed(unittest.TestCase):
 
 
 class TestFleetParams(unittest.TestCase):
+  def test_no_sender_keeps_stock_tuning(self):
+    fp = gen_empty_fingerprint()
+    fp[0][0x5A] = 8
+    car = CAR.FORD_MUSTANG_MACH_E_MK1
+    CP = CarInterface.get_params(car, fp, [], True, False, False)
+    CP_SP = CarInterface.get_params_sp(CP, car, fp, [], True, False, False)
+    self.assertTrue(CP.openpilotLongitudinalControl)
+    delay, tuning = CP.longitudinalActuatorDelay, CP.longitudinalTuning.to_dict()
+    setup_interfaces(CarInterface, CP, CP_SP, [{"ford_firmware_long": "1"}])
+    self.assertEqual(CP.longitudinalActuatorDelay, delay)
+    self.assertEqual(CP.longitudinalTuning.to_dict(), tuning)
+
   def test_fleet_ki_delay_opt_in_gating_and_end_to_end_accdata_within_limits(self):
     fp = gen_empty_fingerprint()
     fp[0][0x5A] = 8
