@@ -15,7 +15,6 @@ import numpy as np
 from opendbc.car.ford.values import CAR, CarControllerParams
 from opendbc.sunnypilot.car.ford.bluepilot.acc_continental import ACCEL_MEAS_MAX_VALID, AccCommandExplorer
 from opendbc.sunnypilot.car.ford.bluepilot.acc_veoneer import AccCommandVeoneer, AccTargetSpeed, AutoResumeExt
-from opendbc.sunnypilot.car.ford.bluepilot.pcm_limits import get_ford_pid_accel_limits, get_pcm_accel_limit, get_pcm_f188
 from opendbc.sunnypilot.car.ford.bluepilot.published import published_bool
 
 FORD_VEONEER_LONG_CARS = (CAR.FORD_F_150_MK14, CAR.FORD_F_150_LIGHTNING_MK1)
@@ -25,7 +24,7 @@ __all__ = [
   "ACCEL_MEAS_MAX_VALID", "AccCommandExplorer", "AccCommandVeoneer", "AccTargetSpeed", "AutoResumeExt",
   "BPX_LONG_PARAMS", "COAST_DOWNHILLS_ACTIVE", "FORD_CONTINENTAL_VLE_CARS", "FORD_VEONEER_LONG_CARS", "LongitudinalExt",
   "coasting", "create_acc_command", "create_acc_target_speed", "firmware_long_enabled",
-  "get_ford_pid_accel_limits", "get_pcm_accel_limit", "get_pcm_f188", "step_firmware_acc",
+  "step_firmware_acc",
 ]
 
 # setting: BP7's default when the host doesn't publish it

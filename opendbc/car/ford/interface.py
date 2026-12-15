@@ -11,7 +11,6 @@ from opendbc.car.ford.radar_interface import RadarInterface
 from opendbc.car.ford.values import CarControllerParams, DBC, Ecu, FordFlags, RADAR, FordSafetyFlags
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.sunnypilot.car.ford.bluepilot.interfaces_ext import apply_ford_ext_params, apply_ford_ext_params_sp
-from opendbc.sunnypilot.car.ford.bluepilot.pcm_limits import get_ford_pid_accel_limits  # BluePilot (bp-full)
 
 TransmissionType = structs.CarParams.TransmissionType
 
@@ -56,10 +55,6 @@ class CarInterface(CarInterfaceBase):
   def get_pid_accel_limits(CP, CP_SP, current_speed, cruise_speed):
     # PCM doesn't allow acceleration near cruise_speed,
     # so limit limits of pid to prevent windup
-    # BluePilot (bp-full): per-PCM F188 and platform acceleration ceilings
-    if (bp_limits := get_ford_pid_accel_limits(CP, current_speed, cruise_speed)) is not None:
-      return bp_limits
-    # End BluePilot
     ACCEL_MAX_VALS = [CarControllerParams.ACCEL_MAX, 0.2]
     ACCEL_MAX_BP = [cruise_speed - 2., cruise_speed - .4]
     return CarControllerParams.ACCEL_MIN, np.interp(current_speed, ACCEL_MAX_BP, ACCEL_MAX_VALS)

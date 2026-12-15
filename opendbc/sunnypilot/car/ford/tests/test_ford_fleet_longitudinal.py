@@ -12,7 +12,7 @@ from opendbc.car.ford.carcontroller import CarController
 from opendbc.car.ford.carstate import CarState
 from opendbc.car.ford.fordcan import CanBus
 from opendbc.car.ford.interface import CarInterface
-from opendbc.car.ford.values import CAR, DBC, CarControllerParams, Ecu
+from opendbc.car.ford.values import CAR, DBC, CarControllerParams
 from opendbc.car.interfaces import V_CRUISE_MAX
 from opendbc.sunnypilot.car.ford.bluepilot.acc_continental import (
   EXPLORER_BRAKE_FALL_EMERGENCY_RATE, EXPLORER_BRAKE_FALL_RATE, EXPLORER_BRAKE_RELEASE_TORQUE,
@@ -23,9 +23,6 @@ from opendbc.sunnypilot.car.ford.bluepilot.acc_veoneer import (
 )
 from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import (
   COAST_DOWNHILLS_ACTIVE, FORD_CONTINENTAL_VLE_CARS, FORD_VEONEER_LONG_CARS,
-)
-from opendbc.sunnypilot.car.ford.bluepilot.pcm_limits import (
-  PCM_F188_ACCEL_LIMITS, get_ford_pid_accel_limits, get_pcm_accel_limit, get_pcm_f188,
 )
 from opendbc.sunnypilot.car.interfaces import setup_interfaces
 
@@ -316,32 +313,7 @@ class TestVeoneerAutoResumeAndTargetSpeed(unittest.TestCase):
     self.assertAlmostEqual(climbed - back, 0.5, places=4)
 
 
-class TestPcmLimitsAndFleetParams(unittest.TestCase):
-  def test_pcm_f188_ceilings_and_non_negative_invariant(self):
-    fw_pb = [NS(ecu=Ecu.engine, fwVersion=b"ML3A-14C204-VHM\x00\x00")]
-    fw_bronco = [NS(ecu=Ecu.engine, fwVersion=b"NB3A-14C204-LH\x00")]
-    self.assertEqual(get_pcm_f188(fw_pb), "ML3A-14C204-VHM")
-    # Bronco 6G capped at 1.36 m/s^2 at launch; PowerBoost reaches CarControllerParams.ACCEL_MAX (2.0 on bp-full)
-    self.assertAlmostEqual(get_pcm_accel_limit(5.0, 30.0, car=CAR.FORD_BRONCO_SPORT_MK1, car_fw=fw_bronco), 1.36, places=2)
-    self.assertAlmostEqual(get_pcm_accel_limit(5.0, 30.0, car=CAR.FORD_F_150_MK14, car_fw=fw_pb), CarControllerParams.ACCEL_MAX, places=2)
-    # Above set speed always clamps >= 0.0 (never requests braking) across every F188 profile
-    for strategy in PCM_F188_ACCEL_LIMITS:
-      fw = [NS(ecu=Ecu.engine, fwVersion=strategy.encode())]
-      lim = get_pcm_accel_limit(35.0, 25.0, car_fw=fw)
-      self.assertEqual(lim, 0.0)
-    # Explorer 2020-23 fallback table
-    self.assertGreater(get_pcm_accel_limit(10.0, 30.0, car=CAR.FORD_EXPLORER_MK6), 1.0)
-    self.assertEqual(get_pcm_accel_limit(35.0, 25.0, car=CAR.FORD_EXPLORER_MK6), 0.0)
-
-    # get_ford_pid_accel_limits hooks F-150 / Explorer / F188 platforms and returns None for generic cars
-    cp_exp = NS(carFingerprint=CAR.FORD_EXPLORER_MK6, carFw=[])
-    limits = get_ford_pid_accel_limits(cp_exp, 15.0, 30.0)
-    assert limits is not None
-    lo, hi = limits
-    self.assertEqual(lo, CarControllerParams.ACCEL_MIN)
-    self.assertLessEqual(hi, CarControllerParams.ACCEL_MAX)
-    self.assertIsNone(get_ford_pid_accel_limits(NS(carFingerprint=CAR.FORD_FOCUS_MK4, carFw=[]), 15.0, 30.0))
-
+class TestFleetParams(unittest.TestCase):
   def test_fleet_ki_delay_opt_in_gating_and_end_to_end_accdata_within_limits(self):
     fp = gen_empty_fingerprint()
     fp[0][0x5A] = 8
@@ -421,6 +393,21 @@ class TestPcmLimitsAndFleetParams(unittest.TestCase):
         parser = CANParser(DBC[car][Bus.pt], [("ACCDATA", float('nan'))], can.main)
         parser.update([(160_000_000, acc_coast)])
         self.assertEqual(parser.vl["ACCDATA"]["AccBrkDecel_B_Rq"], 0)
+
+  def test_default_and_bypass_keep_existing_pid_limits(self):
+    fp = gen_empty_fingerprint()
+    fp[0][0x5A] = 8
+    for car in (CAR.FORD_EXPLORER_MK6, CAR.FORD_F_150_MK14):
+      for params in ({}, {"ford_firmware_long": "0"}, {"ford_firmware_long": "1", "disable_BP_long_UI": "1"}):
+        CP = CarInterface.get_params(car, fp, [], True, False, False)
+        CP_SP = CarInterface.get_params_sp(CP, car, fp, [], True, False, False)
+        setup_interfaces(CarInterface, CP, CP_SP, [params])
+        # controlsd asks for the PID limits before the command sender processes CarControlSP.
+        for current_speed, expected in ((20., CarControllerParams.ACCEL_MAX), (29., 0.875), (30., 0.2)):
+          with self.subTest(car=car, params=params, current_speed=current_speed):
+            lower, upper = CarInterface.get_pid_accel_limits(CP, CP_SP, current_speed, 30.)
+            self.assertEqual(lower, CarControllerParams.ACCEL_MIN)
+            self.assertAlmostEqual(upper, expected)
 
   def test_opt_in_off_uses_existing_longitudinal_ext_unchanged(self):
     fp = gen_empty_fingerprint()
