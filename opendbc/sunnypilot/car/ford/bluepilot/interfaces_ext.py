@@ -13,11 +13,8 @@ Called at the end of CarInterface._get_params() in opendbc/car/ford/interface.py
 from opendbc.bluepilot_lateral.core.strategy import status_on_0x417
 from opendbc.car import structs
 from opendbc.car.ford.fordcan import CanBus
-from opendbc.car.ford.values import CAR, FordFlags, FordSafetyFlags
+from opendbc.car.ford.values import FordFlags, FordSafetyFlags
 from opendbc.sunnypilot.car.ford.bluepilot.carstate_ext import FORD_FLAG_BP_HEV_BATTERY_DATA, FORD_FLAG_BP_HEV_CLUSTER_DATA
-from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import FORD_CONTINENTAL_VLE_CARS, FORD_VEONEER_LONG_CARS
-
-FORD_FIRMWARE_LONG_CARS = FORD_CONTINENTAL_VLE_CARS + FORD_VEONEER_LONG_CARS
 
 # Safety param bit (ford.h): restrict a CAN Ford to the stock TX set (no ACCDATA), so the car's
 # own ACC runs. Upstream's CAN Ford always gets the longitudinal set, so the bit is BluePilot's
@@ -50,22 +47,6 @@ def apply_ford_ext_params(ret: structs.CarParams, alpha_long: bool, fingerprint)
     ret.flags |= FORD_FLAG_BP_HEV_CLUSTER_DATA
   if all(addr in main_bus for addr in (0x07A, 0x24B, 0x24C)):  # Battery_Traction_1/3/4_FD1
     ret.flags |= FORD_FLAG_BP_HEV_BATTERY_DATA
-
-
-def apply_ford_firmware_long_params(CP: structs.CarParams, params_dict: dict) -> None:
-  """Called from setup_interfaces at car init: apply firmware-long Ki/delay only when ford_firmware_long is opted in."""
-  if CP.brand != "ford" or not CP.openpilotLongitudinalControl:
-    return
-  if params_dict.get("ford_firmware_long") not in (True, 1, b"1", "1"):
-    return
-  if params_dict.get("disable_BP_long_UI") in (True, 1, b"1", "1"):
-    return
-  if CP.carFingerprint not in FORD_FIRMWARE_LONG_CARS:
-    return
-  # Keep Ki at zero until the wheels move to avoid winding up the integrator at rest.
-  CP.longitudinalTuning.kiBP = [0., 0.3, 1.0]
-  CP.longitudinalTuning.kiV = [0., 0., 0.5]
-  CP.longitudinalActuatorDelay = 0.20 if CP.carFingerprint == CAR.FORD_F_150_LIGHTNING_MK1 else 0.30
 
 
 def apply_status_417_safety_param(CP: structs.CarParams) -> None:
