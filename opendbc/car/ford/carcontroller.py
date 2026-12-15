@@ -9,6 +9,7 @@ from opendbc.safety import ALTERNATIVE_EXPERIENCE  # BluePilot
 from opendbc.bluepilot_lateral.hosts.sunnypilot.lateral import BluePilotLateral  # BluePilot
 from opendbc.bluepilot_lateral.can.fordcan_ext import with_angle_mode_bits  # BluePilot
 from opendbc.sunnypilot.car.ford.bluepilot import fordcan_ext  # BluePilot (bp-full)
+from opendbc.sunnypilot.car.ford.bluepilot.firmware_long import FirmwareLongitudinal, firmware_long_enabled  # BluePilot
 from opendbc.sunnypilot.car.ford.bluepilot.longitudinal_ext import LongitudinalExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.icbm import IcbmExt  # BluePilot (bp-full)
 from opendbc.sunnypilot.car.ford.bluepilot.hud_ext import HudExt  # BluePilot (bp-full)
@@ -56,6 +57,7 @@ class CarController(CarControllerBase):
     self.anti_overshoot_curvature_last = 0
     self.accel = 0.0
     self.gas = 0.0
+    self.firmware_long: FirmwareLongitudinal | None = None  # BluePilot
     self.brake_request = False
     self.main_on_last = False
     self.lkas_enabled_last = False
@@ -74,13 +76,23 @@ class CarController(CarControllerBase):
     steer_alert = hud_control.visualAlert in (VisualAlert.steerRequired, VisualAlert.ldw)
     fcw_alert = hud_control.visualAlert == VisualAlert.fcw
 
+    # BluePilot (bp-full): drop the sender's state when the host turns it off
+    if firmware_long_enabled(self.CP, CC_SP):
+      if self.firmware_long is None:
+        self.firmware_long = FirmwareLongitudinal(self.CP)
+    else:
+      self.firmware_long = None
+    suppress_resume = self.firmware_long is not None and self.firmware_long.resume.suppress_resume_button(CC, CS)
+    # End BluePilot
+
     ### acc buttons ###
     if CC.cruiseControl.cancel:
       can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.camera, CS.buttons_stock_values, cancel=True))
       can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.main, CS.buttons_stock_values, cancel=True))
     elif CC.cruiseControl.resume and (self.frame % CarControllerParams.BUTTONS_STEP) == 0:
-      can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.camera, CS.buttons_stock_values, resume=True))
-      can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.main, CS.buttons_stock_values, resume=True))
+      if not suppress_resume:  # BluePilot: allow the F-150 PCM to resume first
+        can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.camera, CS.buttons_stock_values, resume=True))
+        can_sends.append(fordcan.create_button_msg(self.packer, self.CAN.main, CS.buttons_stock_values, resume=True))
     # if stock lane centering isn't off, send a button press to toggle it off
     # the stock system checks for steering pressed, and eventually disengages cruise control
     # BluePilot: held like a real press (a single frame took the camera 26 s or more), only while engaged and not on openpilot longitudinal
@@ -186,11 +198,18 @@ class CarController(CarControllerBase):
         self.brake_request = True
 
       stopping = CC.actuators.longControlState == LongCtrlState.stopping
-      # TODO: look into using the actuators packet to send the desired speed
-      # BluePilot (bp-full): BP longitudinal and its own brake/pre-charge requests replace brake_request above
-      accel, gas, brake_actuate, precharge_actuate = self.bp_long.update(CC, CC_SP, CS, accel, gas, accel_due_to_pitch)
+      # BluePilot (bp-full): keep the original sender unless startup tuning and the live setting agree
+      target, resume, gas_pred = V_CRUISE_MAX, 0, CarControllerParams.INACTIVE_GAS
+      if self.firmware_long is not None:
+        accel, gas, brake_actuate, precharge_actuate, stopping, resume, target = self.firmware_long.update(
+          CC, CC_SP, CS, stopping, accel_due_to_pitch)
+        gas_pred = gas
+      else:
+        accel, gas, brake_actuate, precharge_actuate = self.bp_long.update(CC, CC_SP, CS, accel, gas, accel_due_to_pitch)
       can_sends.append(fordcan_ext.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping,
-                                                  brake_actuate, precharge_actuate, v_ego_kph=V_CRUISE_MAX))
+                                                  brake_actuate, precharge_actuate, v_ego_kph=target,
+                                                  aeb_torque_cut=CS.stock_aeb_torque_cut, auto_resume=resume, gas_pred=gas_pred))
+      # End BluePilot
 
       self.accel = accel
       self.gas = gas
@@ -205,6 +224,10 @@ class CarController(CarControllerBase):
     new_actuators.curvature = self.apply_curvature_last
     new_actuators.accel = self.accel
     new_actuators.gas = self.gas
+    # BluePilot: split-range ACC carries propulsion on the gas channel.
+    if self.firmware_long is not None and self.gas != CarControllerParams.INACTIVE_GAS:
+      new_actuators.accel = self.gas
+    # End BluePilot
 
     self.frame += 1
     return new_actuators, can_sends
